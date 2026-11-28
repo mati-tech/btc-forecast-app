@@ -99,12 +99,15 @@ class ForecastCard extends StatelessWidget {
         const SizedBox(height: 10),
         ProbabilityBar(pUp: item.pUp!),
         const SizedBox(height: 6),
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          spacing: 8,
+        Row(
           children: [
-            Text('UP ${pct(item.pUp)}', style: theme.textTheme.bodySmall?.copyWith(color: upColor)),
-            Text('DOWN ${pct(item.pDown)}', style: theme.textTheme.bodySmall?.copyWith(color: downColor)),
+            Expanded(
+              child: Text('UP ${pct(item.pUp)}', style: theme.textTheme.bodySmall?.copyWith(color: upColor)),
+            ),
+            Expanded(
+              child: Text('DOWN ${pct(item.pDown)}',
+                  textAlign: TextAlign.right, style: theme.textTheme.bodySmall?.copyWith(color: downColor)),
+            ),
           ],
         ),
         const SizedBox(height: 10),
