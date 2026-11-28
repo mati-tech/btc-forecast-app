@@ -212,7 +212,7 @@ def get_forecasts(horizons=None):
             items.append({**item, "status": "error", "error": errors.get(h, "forecast unavailable")})
             continue
         p = float(f.p_up)
-        min_edge = float(tm.cfg.get("min_edge") or 0.0)
+        min_edge = float(tm.cfg.get("min_edge") or 0.0) or 0.05   # same rule as compute_and_store
         items.append({**item, "status": "ok", "p_up": p, "p_down": 1 - p,
                       "direction": "UP" if p >= 0.5 else "DOWN", "strength": _strength(abs(p - 0.5)),
                       "confident": bool(f.confident), "threshold": min_edge,

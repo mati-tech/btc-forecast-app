@@ -105,6 +105,14 @@ cd backend && pytest -q                 # add DATABASE_URL=... to run them on Po
 cd frontend && flutter analyze && flutter test
 ```
 
+Demo mode, which runs the real server against a simulated market (no Binance needed, e.g. when it is
+blocked on your network). It trains small demo models in about a minute:
+
+```bash
+cd backend && python tests/demo_server.py      # http://localhost:8765 (API)
+# serve a Flutter build too:  WEB_DIR=../frontend/build/web python tests/demo_server.py
+```
+
 Command line tools:
 
 ```bash
@@ -162,5 +170,6 @@ frontend/
   lib/widgets/              cards, probability bar, price chart, sections
 Dockerfile                  builds the web app, then the Python server serving both
 render.yaml                 Render blueprint (web service + PostgreSQL)
-.github/workflows/ci.yml    tests on PostgreSQL, Flutter analyze/test/build, Docker smoke test
+.github/workflows/ci.yml    tests on PostgreSQL, Flutter analyze/test/build, Docker smoke test,
+                            screenshots of the running app (downloadable from each CI run)
 ```

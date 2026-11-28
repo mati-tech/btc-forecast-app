@@ -212,7 +212,11 @@ class _HistoryRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 5),
       child: Row(
         children: [
-          Expanded(flex: 4, child: Text('${dateTime(h.baseCloseTime)} → ${timeOnly(h.targetTime)}')),
+          Expanded(
+            flex: 4,
+            child: Text('${dateTime(h.baseCloseTime)} → '
+                '${h.targetTime.day == h.baseCloseTime.day ? timeOnly(h.targetTime) : dateTime(h.targetTime)}'),
+          ),
           Expanded(
             flex: 3,
             child: Text('${h.predictedUp ? 'UP' : 'DOWN'} ${pct(p)}', style: TextStyle(color: color)),
