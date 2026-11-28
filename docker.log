@@ -1,0 +1,54 @@
+#15 1.211 + vector_math 2.1.4 (2.4.4 available)
+#15 1.211 + vm_service 15.0.0 (15.4.0 available)
+#15 1.211 + web 1.1.1 (1.1.2 available)
+#15 1.212 Changed 30 dependencies!
+#15 1.213 17 packages have newer versions incompatible with dependency constraints.
+#15 1.213 Try `flutter pub outdated` for more information.
+#15 DONE 1.8s
+
+#16 [web 5/6] COPY frontend/ ./
+#16 DONE 0.0s
+
+#17 [web 6/6] RUN flutter build web --release
+#17 0.114    Woah! You appear to be trying to run flutter as root.
+#17 0.114    We strongly recommend running the flutter tool without superuser privileges.
+#17 0.114   /
+#17 0.114 📎
+#17 0.204 Downloading Web SDK...                                             938ms
+#17 2.612 Compiling lib/main.dart for the Web...                          
+#17 21.09 Expected to find fonts for (MaterialIcons, packages/cupertino_icons/CupertinoIcons), but found (MaterialIcons). This usually means you are referring to font families in an IconData class but not including them in the assets section of your pubspec.yaml, are missing the package that would include them, or are missing "uses-material-design: true".
+#17 21.10 Font asset "MaterialIcons-Regular.otf" was tree-shaken, reducing it from 1645184 to 8836 bytes (99.5% reduction). Tree-shaking can be disabled by providing the --no-tree-shake-icons flag when building your app.
+#17 21.45 Compiling lib/main.dart for the Web...                             18.8s
+#17 21.45 ✓ Built build/web
+#17 DONE 22.0s
+
+#18 [stage-1 6/6] COPY --from=web /src/build/web ./static
+#18 DONE 0.2s
+
+#19 exporting to image
+#19 exporting layers
+#19 exporting layers 13.1s done
+#19 exporting manifest sha256:8a7207fd06f0f0e3e517d51447cb48fb7f4f7330e60817c75551f3f0afa83a1d 0.1s done
+#19 exporting config sha256:dff208337e444c2c81b25280eaf9e2b20a76f3b951d2e2f0b9f73b680edb61b3
+#19 exporting config sha256:dff208337e444c2c81b25280eaf9e2b20a76f3b951d2e2f0b9f73b680edb61b3 done
+#19 exporting attestation manifest sha256:2311749587aaf1fc14c1d6f06415df9409a00e472553174f6eccbdb1cb921cf2 0.1s done
+#19 exporting manifest list sha256:813b7879923ce995415f8c907b4ec292d04a3e6d147292361d4118491ea7fbb0 0.1s done
+#19 naming to docker.io/library/btc-forecast:latest
+#19 naming to docker.io/library/btc-forecast:latest done
+#19 unpacking to docker.io/library/btc-forecast:latest
+#19 unpacking to docker.io/library/btc-forecast:latest 2.6s done
+#19 DONE 16.1s
+0faa5da837c0aa4263a64f6a8f6f25ce9e45df77ac776e579adc5077a03478ba
+{"status":"ok","database":"sqlite","models":{},"training":{"running":false,"message":"","error":null,"started_at":null,"finished_at":null},"latest_candle":null,"scheduler":{"last_cycle":null,"last_error":null}}
+smoke test passed
+INFO:     Started server process [7]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     172.17.0.1:35716 - "GET /api/health HTTP/1.1" 200 OK
+INFO:     172.17.0.1:35732 - "GET /api/health HTTP/1.1" 200 OK
+INFO:     172.17.0.1:35740 - "GET / HTTP/1.1" 200 OK
+INFO:     172.17.0.1:35756 - "GET /main.dart.js HTTP/1.1" 200 OK
+2026-11-28 10:05:43,279 WARNING app.services.market_data: sync fut_1h failed: https://fapi.binance.com/fapi/v1/klines refused this server's location (HTTP 451). Host the server outside the US.
+2026-11-28 10:05:43,287 WARNING app.services.market_data: sync funding failed: https://fapi.binance.com/fapi/v1/fundingRate refused this server's location (HTTP 451). Host the server outside the US.
+INFO:     172.17.0.1:35768 - "GET /api/forecast HTTP/1.1" 503 Service Unavailable
