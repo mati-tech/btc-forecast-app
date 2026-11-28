@@ -1,0 +1,166 @@
+# BTC Forecast App
+
+A web app that estimates whether Bitcoin will be **higher (UP) or lower (DOWN)** than the last
+hourly close after **1 hour, 4 hours, 1 day and 1 week**, with probabilities, test accuracy and a
+live track record.
+
+- **Frontend:** Flutter web (`frontend/`)
+- **Backend:** FastAPI + scikit-learn (`backend/`)
+- **Database:** PostgreSQL. It stores the market history used for training, the trained models,
+  and every forecast with its outcome.
+- **Deployment:** one Docker service and one PostgreSQL database on Render (`render.yaml`)
+
+The models come from the research notebook `btc_forecast_v3.ipynb`. The 37 features, the
+walk-forward validation, the confidence threshold and the overlap-corrected accuracy ranges are
+the same code. The server runs the classical models (logistic regression, gradient boosting and
+their ensemble), so it fits on a small machine without PyTorch.
+
+> Probabilities are estimates from statistical models trained on past data, for research and
+> education. They are not financial advice.
+
+## How it works
+
+```
+Flutter web app ──GET /api/forecast──▶ FastAPI (one Docker container)
+   (served from the same container)        │
+                                           ├─ scheduler: every hour, sync Binance → PostgreSQL,
+                                           │  forecast, score old forecasts; retrain weekly
+                                           ├─ training: walk-forward test → best model per horizon
+                                           └─ PostgreSQL: candles · funding · models · forecasts
+```
+
+1. **First start:** the server downloads about 2 years of hourly BTC, ETH, futures, funding-rate
+   and 15-minute data from Binance into PostgreSQL. It then trains one model per horizon. For
+   each horizon it tests prior, momentum, logistic regression, gradient boosting and an ensemble
+   with walk-forward validation, and keeps the one with the lowest test log loss. The web app
+   shows a progress screen meanwhile. Each model is saved as soon as it is ready.
+2. **Every hour**, about 30 s after the candle closes, the server adds the new candles, makes the
+   four forecasts and stores them. It also fills in the outcome of earlier forecasts whose time
+   has come, which gives the live track record.
+3. **Every 7 days** (`RETRAIN_EVERY_DAYS`) the models are retrained on the newest data.
+4. **When someone opens the app**, it shows the four forecasts for the latest closed hour. If the
+   scheduler was asleep (Render free plan), the request brings the data up to date first.
+
+## API
+
+| Method | Path | What it returns |
+|---|---|---|
+| GET | `/api/forecast` | Four forecasts (1h, 4h, 1d, 1w) + market indicators. `503` with progress while the first models train |
+| GET | `/api/forecast/{1h\|4h\|1d\|1w}` | One horizon |
+| GET | `/api/prices?hours=168` | Hourly closes for the chart |
+| GET | `/api/history?horizon=1h&limit=50` | Past forecasts with outcome and ✓/✗ |
+| GET | `/api/track-record` | Live accuracy per horizon |
+| GET | `/api/models` | Deployed model per horizon, test metrics, comparison of all models |
+| GET | `/api/health` | Database, models, training and scheduler status |
+| POST | `/api/admin/retrain` | Retrain now (header `X-Admin-Token: <ADMIN_TOKEN>`) |
+
+Interactive docs: `/docs`.
+
+## Deploy on Render
+
+1. Push this repository to GitHub (already done).
+2. Render dashboard → **New → Blueprint** → choose `mati-tech/btc-forecast-app` → **Apply**.
+   This creates the web service `btc-forecast` (Docker, Frankfurt) and the database
+   `btc-forecast-db`, and connects them through `DATABASE_URL`.
+3. The first build takes about 10 minutes (Flutter + Python image). Then open the service URL.
+   The app shows "preparing its models" for a few minutes on the first start, then the forecasts.
+
+Notes:
+- **Keep the region in Europe or Asia.** Binance refuses requests from US servers (HTTP 451).
+  If the futures endpoints are blocked, the server skips those features and still works.
+- **Free plan limits** ([Render docs](https://render.com/docs/free)):
+  - The web service sleeps after 15 minutes without visitors and takes about a minute to wake.
+    While it sleeps there are no hourly forecasts, so the track record has gaps. The data itself
+    catches up on wake.
+  - A free PostgreSQL database **expires 30 days after creation** (14-day grace period).
+    Upgrade the database to keep the data.
+  - Training is slow on the free CPU: the first start can take 10–20 minutes.
+- To retrain on demand, copy `ADMIN_TOKEN` from the service's Environment tab and run:
+  `curl -X POST -H "X-Admin-Token: <token>" https://<your-service>.onrender.com/api/admin/retrain`
+
+## Run locally
+
+Backend (Python 3.12):
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+# SQLite is used when DATABASE_URL is not set; for PostgreSQL:
+# export DATABASE_URL=postgresql://user:password@localhost:5432/btc_forecast
+uvicorn app.main:app --reload --port 8000
+```
+
+Frontend (Flutter 3.32+), in a second terminal:
+
+```bash
+cd frontend
+flutter pub get
+flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:8000
+```
+
+Tests (they use a simulated Binance market, so no network is needed):
+
+```bash
+cd backend && pytest -q                 # add DATABASE_URL=... to run them on PostgreSQL
+cd frontend && flutter analyze && flutter test
+```
+
+Command line tools:
+
+```bash
+python -m app.cli sync                 # download / update market data
+python -m app.cli train                # train all horizons (or: --horizons 1 4)
+python -m app.cli forecast             # print the current forecasts as JSON
+```
+
+## Use models trained in the Colab notebook
+
+The server can load the notebook's `model_v3` folder, as long as the saved models are classical
+(logreg, gboost, or their ensemble, not LSTM/Transformer):
+
+```bash
+cd backend
+DATABASE_URL=<your Render external database URL> \
+python -m app.cli import-colab --models /path/to/model_v3 --results /path/to/results_v3
+```
+
+Imported models are marked "from Colab" in the app and are not replaced by the weekly retraining.
+Use the same scikit-learn version as the server (1.6.1) so the saved models load correctly.
+
+## Settings (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATABASE_URL` | SQLite file | PostgreSQL connection string (`postgres://…` from Render works) |
+| `HISTORY_DAYS` | 800 | Days of market history kept in the database |
+| `TRAIN_WINDOW_DAYS` | 730 | Training uses the most recent 2 years |
+| `HALF_LIFE_DAYS` | 365 | Recency weighting of training samples |
+| `EVAL_FOLDS` / `TEST_HOURS` | 3 / 720 | Walk-forward test: 3 months of test data |
+| `GBOOST_MAX_ITER` | 300 | Gradient-boosting trees |
+| `RETRAIN_EVERY_DAYS` | 7 | Automatic retraining interval |
+| `USE_ETH` / `USE_FUTURES` / `USE_15M` | true | Optional data sources |
+| `AUTO_TRAIN` | true | Train automatically when models are missing or old |
+| `SCHEDULER_ENABLED` | true | Hourly background updates |
+| `ADMIN_TOKEN` | – | Enables `POST /api/admin/retrain` |
+| `CORS_ORIGINS` | `*` | Only needed if the web app is hosted elsewhere |
+
+## Project structure
+
+```
+backend/
+  app/main.py               FastAPI app and routes; serves the web build at /
+  app/db.py                 PostgreSQL schema (SQLAlchemy)
+  app/ml/features.py        37 causal features (same as the notebook)
+  app/ml/modeling.py        models, metrics, walk-forward test, predictor, Colab import
+  app/ml/binance.py         Binance market data
+  app/services/             data sync, training, forecasting, hourly scheduler
+  tests/                    model + API tests with a simulated market
+frontend/
+  lib/main.dart             app and theme
+  lib/dashboard.dart        main screen: 4 forecasts, horizon detail, chart, indicators, track record
+  lib/api.dart, models.dart API client and data classes
+  lib/widgets/              cards, probability bar, price chart, sections
+Dockerfile                  builds the web app, then the Python server serving both
+render.yaml                 Render blueprint (web service + PostgreSQL)
+.github/workflows/ci.yml    tests on PostgreSQL, Flutter analyze/test/build, Docker smoke test
+```

@@ -1,0 +1,60 @@
+"""Background loop: keep data fresh, (re)train when needed, make a forecast every hour.
+
+Runs inside the web process (one instance, one worker). On Render's free plan the service
+sleeps when idle; the loop simply catches up when it wakes, and the API also computes
+forecasts on demand, so nothing depends on the loop running every hour.
+"""
+import logging
+import threading
+import time
+
+from ..config import settings
+from ..ml.features import HOUR_MS
+from . import forecasting, training
+
+log = logging.getLogger(__name__)
+_stop = threading.Event()
+STATE = {"last_cycle": None, "last_error": None}
+
+
+def cycle():
+    if not training.active_records() and not training.STATUS["running"]:
+        training.STATUS["message"] = "First start: downloading about two years of market data from Binance"
+    forecasting.ensure_fresh_data(blocking=True)
+    if settings.auto_train:
+        todo = training.horizons_needing_training()
+        if todo and not training.STATUS["running"]:
+            training.train_models(todo)
+    if training.active_records():
+        forecasting.compute_and_store()
+
+
+def _loop():
+    _stop.wait(3)
+    last_hour = None
+    while not _stop.is_set():
+        hour = int(time.time() * 1000) // HOUR_MS
+        # run once at start, then ~30 s after every hour closes (and retry every 5 min after errors)
+        if hour != last_hour:
+            try:
+                cycle()
+                last_hour = hour
+                STATE.update(last_cycle=time.time(), last_error=None)
+            except Exception as e:
+                STATE["last_error"] = str(e)
+                log.exception("scheduler cycle failed")
+                _stop.wait(300)
+                continue
+        next_hour_s = (hour + 1) * HOUR_MS / 1000 + 30
+        _stop.wait(max(5.0, min(60.0, next_hour_s - time.time())))
+
+
+def start():
+    _stop.clear()
+    t = threading.Thread(target=_loop, daemon=True, name="scheduler")
+    t.start()
+    return t
+
+
+def stop():
+    _stop.set()
