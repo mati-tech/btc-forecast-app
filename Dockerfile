@@ -17,6 +17,8 @@ RUN pip install -r requirements.txt
 COPY backend/app ./app
 COPY --from=web /src/build/web ./static
 ENV STATIC_DIR=/app/static
+# Small hosting plans get a fraction of one CPU: one thread per library avoids heavy slowdowns.
+ENV OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 EXPOSE 8000
 # One worker: the background scheduler lives inside the web process.
 CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --proxy-headers"]

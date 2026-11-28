@@ -10,7 +10,7 @@ import time
 
 from ..config import settings
 from ..ml.features import HOUR_MS
-from . import forecasting, notifications, training
+from . import forecasting, market_data, notifications, training
 
 log = logging.getLogger(__name__)
 _stop = threading.Event()
@@ -18,32 +18,55 @@ STATE = {"last_cycle": None, "last_error": None}
 
 
 def cycle():
+    """One hourly run. Forecasts and the Telegram message come first; training never blocks them."""
     if not training.active_records() and not training.STATUS["running"]:
         training.STATUS["message"] = "First start: downloading about two years of market data from Binance"
     forecasting.ensure_fresh_data(blocking=True)
-    if settings.auto_train:
-        todo = training.horizons_needing_training()
-        if todo and not training.STATUS["running"]:
-            training.train_models(todo)
     if training.active_records():
-        forecasting.compute_and_store()
-        try:
-            notifications.notify_new_forecasts()
-        except Exception:
-            log.exception("telegram notification failed")
+        forecast_and_notify()
+    if settings.auto_train and not training.STATUS["running"]:
+        todo = training.horizons_needing_training()
+        if todo:
+            threading.Thread(target=_train_then_forecast, args=(todo,), daemon=True, name="training").start()
+
+
+def forecast_and_notify():
+    forecasting.compute_and_store()
+    try:
+        notifications.notify_new_forecasts()
+    except Exception:
+        log.exception("telegram notification failed")
+
+
+def _train_then_forecast(horizons):
+    """Background training; when it finishes, forecast with the new models right away."""
+    try:
+        training.train_models(horizons)
+    except Exception:
+        log.exception("training failed")
+    try:
+        if training.active_records():
+            forecast_and_notify()
+    except Exception:
+        log.exception("forecast after training failed")
 
 
 def _loop():
     _stop.wait(3)
-    last_hour = None
+    last_hour, retries = None, 0
     while not _stop.is_set():
         hour = int(time.time() * 1000) // HOUR_MS
         # run once at start, then ~30 s after every hour closes (and retry every 5 min after errors)
         if hour != last_hour:
             try:
                 cycle()
-                last_hour = hour
                 STATE.update(last_cycle=time.time(), last_error=None)
+                latest = market_data.latest_candle_open_time()
+                if latest is not None and latest < forecasting.last_closed_open_time() and retries < 20:
+                    retries += 1           # Binance has not published the new candle yet: try again in a minute
+                    _stop.wait(60)
+                    continue
+                last_hour, retries = hour, 0
             except Exception as e:
                 STATE["last_error"] = str(e)
                 log.exception("scheduler cycle failed")

@@ -95,7 +95,8 @@ Forecasts due in the same hour arrive in one message. Who receives them:
 - **A topic of a group with topics:** add the bot, open the topic and send `/start@YourBotName`
   there. From then on the group's messages go to that topic (the last `/start` decides).
 
-Commands: `/now` (the four current forecasts), `/stats` (live accuracy), `/stop`, `/start`, `/help`.
+Commands: `/now` (the four current forecasts), `/stats` (live accuracy), `/status` (server health:
+models, last hourly run, last message, errors), `/stop`, `/start`, `/help`.
 `TELEGRAM_HORIZONS=4h,1d,1w` turns off the hourly messages; `TELEGRAM_CHAT_ID` adds fixed chat IDs.
 `/api/health` shows the bot's status and the number of chats.
 

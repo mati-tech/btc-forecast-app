@@ -29,7 +29,8 @@ from ..ml.features import HOUR_MS
 from . import forecasting
 
 log = logging.getLogger(__name__)
-_session = requests.Session()
+_session = requests.Session()          # sending messages
+_poll_session = requests.Session()     # long polling (separate: sessions are not thread-safe)
 _stop = threading.Event()
 _send_lock = threading.Lock()
 STATE = {"enabled": False, "bot_username": None, "last_error": None, "last_sent": None}
@@ -284,7 +285,7 @@ def notify_new_forecasts():
         if not text:
             return 0
         sent = sum(send(chat, text, thread) for chat, thread in recipients())
-    STATE["last_sent"] = datetime.now(timezone.utc).isoformat()
+    STATE["last_sent"] = int(time.time() * 1000)
     return sent
 
 
@@ -295,7 +296,7 @@ HELP = ("I send Bitcoin forecasts from the BTC Forecast app:\n"
         "• 1 day: daily at {d:02d}:00\n• 1 week: Mondays at {d:02d}:00\n"
         "Each message also shows whether the previous forecast was right.\n\n"
         "/now: the four current forecasts\n/stats: how often each forecast was right\n"
-        "/stop: stop the messages in this chat\n/start: start them again\n\n"
+        "/stop: stop the messages in this chat\n/start: start them again\n/status: server status\n\n"
         "In a group with topics, send /start in the topic where the forecasts should go.\n\n"
         "<i>Model estimates for research, not financial advice.</i>")
 
@@ -308,6 +309,38 @@ def _stats_text():
             lines.append(f"{r['label']}: {r['accuracy']:.0%} right of {r['scored']}{conf}")
         else:
             lines.append(f"{r['label']}: no scored forecasts yet")
+    return "\n".join(lines)
+
+
+def _status_text():
+    from . import scheduler, training   # local import: scheduler imports this module
+    recs = training.active_records()
+    lines = ["🛠 <b>Server status</b>"]
+    for h in settings.horizons:
+        rec = recs.get(h)
+        if rec is None:
+            lines.append(f"{HORIZON_NAMES[h]}: not trained")
+            continue
+        created = rec.created_at if rec.created_at.tzinfo else rec.created_at.replace(tzinfo=timezone.utc)
+        lines.append(f"{HORIZON_NAMES[h]}: {rec.name}, trained {_dhm(int(created.timestamp() * 1000))}")
+    st = training.STATUS
+    if st["running"]:
+        lines.append(f"Training now: {html.escape(st['message'])}")
+    elif st["error"]:
+        lines.append(f"Last training error: {html.escape(st['error'])[:200]}")
+    with SessionLocal() as db:
+        base = db.execute(select(func.max(Forecast.base_open_time))).scalar()
+    if base:
+        lines.append(f"Latest forecast: {_dhm(base + HOUR_MS)} close")
+    last = scheduler.STATE.get("last_cycle")
+    lines.append(f"Hourly job last ran: {_dhm(int(last * 1000)) if last else 'not yet'}")
+    if scheduler.STATE.get("last_error"):
+        lines.append(f"Hourly job error: {html.escape(scheduler.STATE['last_error'])[:200]}")
+    lines.append("Last scheduled message: " + (_dhm(STATE["last_sent"]) if STATE["last_sent"]
+                                                else "none since the server started"))
+    if STATE["last_error"]:
+        lines.append(f"Last Telegram error: {html.escape(STATE['last_error'])[:200]}")
+    lines.append(f"Chats receiving messages: {len(recipients())}")
     return "\n".join(lines)
 
 
@@ -364,6 +397,8 @@ def handle_update(update):
             reply(f"Could not get the forecast: {html.escape(str(e))[:200]}")
     elif cmd == "/stats":
         reply(_stats_text())
+    elif cmd == "/status":
+        reply(_status_text())
     elif cmd == "/help":
         reply(HELP.format(d=settings.telegram_daily_hour))
 
@@ -385,7 +420,7 @@ def _get_updates(offset, timeout):
     payload = {"timeout": timeout, "allowed_updates": ["message", "my_chat_member", "channel_post"]}
     if offset:
         payload["offset"] = int(offset)
-    r = _session.post(url, json=payload, timeout=timeout + 15)
+    r = _poll_session.post(url, json=payload, timeout=timeout + 15)
     data = r.json()
     if not data.get("ok"):
         raise TelegramError(data.get("error_code", r.status_code), data.get("description", ""))

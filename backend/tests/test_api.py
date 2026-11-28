@@ -153,6 +153,7 @@ def telegram(monkeypatch):
     fake = FakeTelegram()
     monkeypatch.setattr(settings, "telegram_bot_token", "TEST-TOKEN")
     monkeypatch.setattr(notifications, "_session", fake)
+    monkeypatch.setattr(notifications, "_poll_session", fake)
     return fake
 
 
@@ -267,3 +268,29 @@ def test_adds_thread_column_to_old_table(tmp_path):
             assert s.get(db.TelegramChat, 5).thread_id is None
     finally:
         db.reset_engine(original)
+
+
+def test_hourly_job_sends_message_even_if_training_fails(client, telegram, monkeypatch):
+    """The scheduled message must not depend on training (slow or failing on small servers)."""
+    import threading
+    from app.services import notifications, scheduler, training
+    notifications._set_state("telegram_last_base", 0)
+    from app.services.notifications import subscribe
+    subscribe(ME)
+    started = threading.Event()
+
+    def broken_training(horizons):
+        started.set()
+        raise RuntimeError("out of memory (test)")
+
+    monkeypatch.setattr(training, "horizons_needing_training", lambda: [168])
+    monkeypatch.setattr(training, "train_models", broken_training)
+    scheduler.cycle()
+    assert any(c == 111 and "close" in txt for c, th, txt in telegram.sent)   # message sent first
+    assert started.wait(5)                                                    # training ran in the background
+
+    telegram.updates = [_msg(20, ME, "/status")]
+    notifications.poll_once(timeout=0)
+    status = telegram.sent[-1][2]
+    print("\n--- /status ---\n" + status)
+    assert "Server status" in status and "1 hour:" in status and "Chats receiving messages" in status
