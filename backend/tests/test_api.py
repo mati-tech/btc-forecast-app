@@ -127,14 +127,17 @@ class _TgResp:
 
 class FakeTelegram:
     def __init__(self):
-        self.sent, self.updates, self.blocked = [], [], set()
+        self.sent, self.updates, self.blocked, self.deleted_topics = [], [], set(), set()
 
     def post(self, url, json=None, timeout=None):
         method = url.rsplit("/", 1)[-1]
         if method == "sendMessage":
-            if json["chat_id"] in self.blocked:
+            chat, thread = json["chat_id"], json.get("message_thread_id")
+            if chat in self.blocked:
                 return _TgResp({"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked by the user"})
-            self.sent.append((json["chat_id"], json["text"]))
+            if thread in self.deleted_topics:
+                return _TgResp({"ok": False, "error_code": 400, "description": "Bad Request: message thread not found"})
+            self.sent.append((chat, thread, json["text"]))
             return _TgResp({"ok": True, "result": {}})
         if method == "getUpdates":
             updates, self.updates = self.updates, []
@@ -152,34 +155,52 @@ def telegram(monkeypatch):
     return fake
 
 
-def _msg(update_id, chat, text):
-    return {"update_id": update_id, "message": {"message_id": update_id, "chat": chat, "text": text}}
+def _msg(update_id, chat, text, topic=None):
+    m = {"message_id": update_id, "chat": chat, "text": text}
+    if topic:
+        m.update(message_thread_id=topic, is_topic_message=True)
+    return {"update_id": update_id, "message": m}
 
 
-def test_telegram_commands_private_and_group(client, telegram):
+ME = {"id": 111, "type": "private", "first_name": "Mati"}
+GROUP = {"id": -100222, "type": "supergroup", "title": "BTC friends", "is_forum": True}
+
+
+def test_telegram_private_chat_and_group(client, telegram):
     from app.services import notifications
-    me = {"id": 111, "type": "private", "first_name": "Mati"}
-    group = {"id": -222, "type": "group", "title": "BTC friends"}
     telegram.updates = [
-        _msg(1, me, "/start"),
-        {"update_id": 2, "my_chat_member": {"chat": group, "new_chat_member": {"status": "member"}}},
-        _msg(3, group, "/now@btc_test_bot"),
-        _msg(4, me, "/stats"),
+        _msg(1, ME, "/start"),
+        {"update_id": 2, "my_chat_member": {"chat": GROUP, "new_chat_member": {"status": "member"}}},
+        _msg(3, GROUP, "/now@btc_test_bot"),
+        _msg(4, ME, "/stats"),
     ]
     assert notifications.poll_once(timeout=0) == 4
-    to_me = [t for c, t in telegram.sent if c == 111]
-    to_group = [t for c, t in telegram.sent if c == -222]
+    to_me = [txt for c, th, txt in telegram.sent if c == 111]
+    to_group = [(th, txt) for c, th, txt in telegram.sent if c == -100222]
     assert "Subscribed" in to_me[0]
     assert "1 hour" in to_me[1] and "1 week" in to_me[1] and ("UP" in to_me[1] or "DOWN" in to_me[1])
     print("\n--- /now ---\n" + to_me[1])
     assert "Live track record" in to_me[2]
-    assert "Hello" in to_group[0] and "1 day" in to_group[1]
-    assert sorted(notifications.recipients()) == [-222, 111]
+    assert "send /start in the topic" in to_group[0][1]      # the group has topics
+    assert to_group[0][0] is None and "1 day" in to_group[1][1]
+    assert sorted(notifications.recipients()) == [(-100222, None), (111, None)]
 
-    telegram.updates = [_msg(5, me, "/stop")]
+
+def test_telegram_topic(client, telegram):
+    """/start inside a forum topic moves the group's messages into that topic."""
+    from app.services import notifications
+    telegram.updates = [_msg(10, GROUP, "/start@btc_test_bot", topic=77)]
     notifications.poll_once(timeout=0)
-    assert notifications.recipients() == [-222]
-    assert notifications._get_state("telegram_offset") == "6"
+    replies = [(th, txt) for c, th, txt in telegram.sent if c == -100222]
+    assert replies[0][0] == 77 and "Subscribed in this topic" in replies[0][1]
+    assert replies[1][0] == 77 and "1 hour" in replies[1][1]           # current forecasts, in the topic
+    assert (-100222, 77) in notifications.recipients()
+    assert (-100222, None) not in notifications.recipients()
+
+    telegram.updates = [_msg(11, ME, "/stop")]
+    notifications.poll_once(timeout=0)
+    assert notifications.recipients() == [(-100222, 77)]
+    assert notifications._get_state("telegram_offset") == "12"
 
 
 def test_telegram_schedule():
@@ -205,14 +226,43 @@ def test_telegram_hourly_message_with_result(client, telegram):
     forecasting.score_outcomes()
     notifications._set_state("telegram_last_base", 0)
 
-    assert notifications.notify_new_forecasts() == 1          # the group (private chat stopped)
-    text = telegram.sent[-1][1]
+    assert notifications.notify_new_forecasts() == 1          # the group topic (private chat stopped)
+    chat, thread, text = telegram.sent[-1]
+    assert (chat, thread) == (-100222, 77)
     assert "close" in text and "1 hour" in text
     assert "Result of" in text and "right" in text
     print("\n--- hourly ---\n" + text)
     assert notifications.notify_new_forecasts() == 0          # never twice for the same hour
 
-    telegram.blocked.add(-222)                                 # the bot was removed from the group
+    telegram.deleted_topics.add(77)                            # topic deleted: falls back to the main chat
+    notifications._set_state("telegram_last_base", 0)
+    assert notifications.notify_new_forecasts() == 1
+    assert telegram.sent[-1][:2] == (-100222, None)
+    assert notifications.recipients() == [(-100222, None)]
+
+    telegram.blocked.add(-100222)                              # the bot was removed from the group
     notifications._set_state("telegram_last_base", 0)
     notifications.notify_new_forecasts()
     assert notifications.recipients() == []
+
+
+def test_adds_thread_column_to_old_table(tmp_path):
+    """Databases created before topics existed get the new column on start."""
+    from sqlalchemy import create_engine, inspect, text
+    from app import db
+    url = f"sqlite:///{tmp_path}/old.db"
+    old = create_engine(url)
+    with old.begin() as conn:
+        conn.execute(text("CREATE TABLE telegram_chats (chat_id BIGINT PRIMARY KEY, title VARCHAR(200), "
+                          "kind VARCHAR(20), active BOOLEAN, created_at TIMESTAMP)"))
+        conn.execute(text("INSERT INTO telegram_chats VALUES (5, 'x', 'private', 1, '2026-11-28')"))
+    original = db.engine.url.render_as_string(hide_password=False)
+    try:
+        db.reset_engine(url)
+        db.init_db()
+        cols = {c["name"] for c in inspect(db.engine).get_columns("telegram_chats")}
+        assert "thread_id" in cols
+        with db.SessionLocal() as s:
+            assert s.get(db.TelegramChat, 5).thread_id is None
+    finally:
+        db.reset_engine(original)

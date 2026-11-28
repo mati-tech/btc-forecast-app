@@ -92,6 +92,8 @@ Set `TELEGRAM_BOT_TOKEN` (from @BotFather) in the service's Environment tab. The
 Forecasts due in the same hour arrive in one message. Who receives them:
 - **Yourself:** open the bot in Telegram and send `/start`.
 - **A group:** add the bot to the group. It says hello and posts there from then on.
+- **A topic of a group with topics:** add the bot, open the topic and send `/start@YourBotName`
+  there. From then on the group's messages go to that topic (the last `/start` decides).
 
 Commands: `/now` (the four current forecasts), `/stats` (live accuracy), `/stop`, `/start`, `/help`.
 `TELEGRAM_HORIZONS=4h,1d,1w` turns off the hourly messages; `TELEGRAM_CHAT_ID` adds fixed chat IDs.

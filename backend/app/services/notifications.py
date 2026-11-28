@@ -10,7 +10,8 @@ Each message has the new forecast and the result of the previous forecast of the
 (made exactly 1 h / 4 h / 1 day / 1 week earlier), so every forecast gets checked.
 
 Who receives them: every chat where someone sent /start to the bot, and every group the bot was
-added to. Commands: /start /stop /now /stats /help. TELEGRAM_CHAT_ID can add fixed chats.
+added to. In groups with topics, messages go to the topic where /start was sent.
+Commands: /start /stop /now /stats /help. TELEGRAM_CHAT_ID can add fixed chats (id or id:topic).
 """
 import html
 import logging
@@ -58,17 +59,24 @@ def api(method, timeout=15, **payload):
     return data["result"]
 
 
-def send(chat_id, text):
-    """Send one message; deactivate chats that blocked or removed the bot."""
+def send(chat_id, text, thread_id=None):
+    """Send one message (into a forum topic if thread_id is set); handle removed bots and deleted topics."""
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
+    if thread_id:
+        payload["message_thread_id"] = int(thread_id)
     try:
-        api("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        api("sendMessage", **payload)
         return True
     except TelegramError as e:
+        desc = e.description.lower()
         new_id = e.params.get("migrate_to_chat_id")
         if new_id:  # a group was upgraded to a supergroup and got a new id
             _rename_chat(chat_id, int(new_id))
-            return send(int(new_id), text)
-        if e.code in (400, 403) and any(s in e.description.lower() for s in
+            return send(int(new_id), text, thread_id)
+        if thread_id and "thread not found" in desc:  # the topic was deleted: fall back to the main chat
+            _set_thread(chat_id, None)
+            return send(chat_id, text)
+        if e.code in (400, 403) and any(s in desc for s in
                                          ("blocked", "kicked", "not a member", "chat not found", "deactivated")):
             _set_active(chat_id, False)
         log.warning("telegram send to %s failed: %s", chat_id, e)
@@ -82,26 +90,46 @@ def send(chat_id, text):
 
 # --------------------------------------------------------------------------- subscribers
 
-def _fixed_chat_ids():
-    return [int(x) for x in settings.telegram_chat_ids.replace(";", ",").split(",") if x.strip().lstrip("-").isdigit()]
+def _fixed_chats():
+    """TELEGRAM_CHAT_ID: comma-separated chat ids, optionally with a topic: -100123:45"""
+    out = []
+    for item in settings.telegram_chat_ids.replace(";", ",").split(","):
+        chat, _, thread = item.strip().partition(":")
+        if chat.lstrip("-").isdigit():
+            out.append((int(chat), int(thread) if thread.isdigit() else None))
+    return out
 
 
 def recipients():
+    """[(chat_id, thread_id)] of every active subscription."""
     with SessionLocal() as db:
-        ids = [c.chat_id for c in db.execute(select(TelegramChat).where(TelegramChat.active.is_(True))).scalars()]
-    return list(dict.fromkeys(ids + _fixed_chat_ids()))
+        subs = [(c.chat_id, c.thread_id) for c in
+                db.execute(select(TelegramChat).where(TelegramChat.active.is_(True))).scalars()]
+    return list(dict.fromkeys(subs + _fixed_chats()))
 
 
-def subscribe(chat):
+def subscribe(chat, thread_id=None, keep_thread=False):
+    """Subscribe a chat. thread_id: the forum topic to post in (the topic where /start was sent)."""
     with SessionLocal() as db:
         rec = db.get(TelegramChat, int(chat["id"]))
         title = chat.get("title") or " ".join(filter(None, [chat.get("first_name"), chat.get("last_name")])) \
             or chat.get("username") or ""
         if rec is None:
-            db.add(TelegramChat(chat_id=int(chat["id"]), title=title[:200], kind=chat.get("type", "private"), active=True))
+            db.add(TelegramChat(chat_id=int(chat["id"]), title=title[:200], kind=chat.get("type", "private"),
+                                active=True, thread_id=thread_id))
         else:
             rec.active, rec.title, rec.kind = True, title[:200], chat.get("type", rec.kind)
+            if not keep_thread:
+                rec.thread_id = thread_id
         db.commit()
+
+
+def _set_thread(chat_id, thread_id):
+    with SessionLocal() as db:
+        rec = db.get(TelegramChat, int(chat_id))
+        if rec is not None:
+            rec.thread_id = thread_id
+            db.commit()
 
 
 def _set_active(chat_id, active):
@@ -116,7 +144,8 @@ def _rename_chat(old_id, new_id):
     with SessionLocal() as db:
         rec = db.get(TelegramChat, int(old_id))
         if rec is not None:
-            db.add(TelegramChat(chat_id=new_id, title=rec.title, kind="supergroup", active=True))
+            db.add(TelegramChat(chat_id=new_id, title=rec.title, kind="supergroup", active=True,
+                                thread_id=rec.thread_id))
             rec.active = False
             db.commit()
 
@@ -254,7 +283,7 @@ def notify_new_forecasts():
         text = build_message(base, horizons)
         if not text:
             return 0
-        sent = sum(send(chat, text) for chat in recipients())
+        sent = sum(send(chat, text, thread) for chat, thread in recipients())
     STATE["last_sent"] = datetime.now(timezone.utc).isoformat()
     return sent
 
@@ -267,6 +296,7 @@ HELP = ("I send Bitcoin forecasts from the BTC Forecast app:\n"
         "Each message also shows whether the previous forecast was right.\n\n"
         "/now: the four current forecasts\n/stats: how often each forecast was right\n"
         "/stop: stop the messages in this chat\n/start: start them again\n\n"
+        "In a group with topics, send /start in the topic where the forecasts should go.\n\n"
         "<i>Model estimates for research, not financial advice.</i>")
 
 
@@ -296,8 +326,11 @@ def handle_update(update):
     if member:  # the bot was added to / removed from a chat
         chat, status = member["chat"], member["new_chat_member"]["status"]
         if status in ("member", "administrator"):
-            subscribe(chat)
-            send(chat["id"], "👋 Hello! I will post BTC forecasts here.\n\n" + HELP.format(d=settings.telegram_daily_hour))
+            subscribe(chat, keep_thread=True)
+            topics = chat.get("is_forum")
+            send(chat["id"], "👋 Hello! I will post BTC forecasts here." +
+                 ("\n\nThis group has topics: send /start in the topic where you want them." if topics else "") +
+                 "\n\n" + HELP.format(d=settings.telegram_daily_hour))
         elif status in ("left", "kicked"):
             _set_active(chat["id"], False)
         return
@@ -305,31 +338,34 @@ def handle_update(update):
     if not msg or "text" not in msg:
         return
     chat = msg["chat"]
+    thread = msg.get("message_thread_id") if msg.get("is_topic_message") else None
+    reply = lambda text: send(chat["id"], text, thread)  # noqa: E731  answer in the same topic
     cmd = msg["text"].strip().split()[0].split("@")[0].lower() if msg["text"].strip() else ""
     if cmd == "/start":
-        subscribe(chat)
-        send(chat["id"], "✅ Subscribed. " + HELP.format(d=settings.telegram_daily_hour))
+        subscribe(chat, thread)
+        where = " in this topic" if thread else ""
+        reply(f"✅ Subscribed{where}. " + HELP.format(d=settings.telegram_daily_hour))
         try:
             text = _now_text()
             if text:
-                send(chat["id"], text)
+                reply(text)
         except Exception as e:
-            send(chat["id"], f"The forecasts are not ready yet ({html.escape(str(e))[:200]}). "
-                             "On the first start the server needs about 15 minutes.")
+            reply(f"The forecasts are not ready yet ({html.escape(str(e))[:200]}). "
+                  "On the first start the server needs about 15 minutes.")
     elif cmd == "/stop":
         _set_active(chat["id"], False)
-        send(chat["id"], "🔕 Stopped. Send /start to receive the forecasts again.")
+        reply("🔕 Stopped. Send /start to receive the forecasts again.")
     elif cmd in ("/now", "/forecast"):
         try:
-            send(chat["id"], _now_text() or "No forecast yet.")
+            reply(_now_text() or "No forecast yet.")
         except forecasting.NotReady:
-            send(chat["id"], "The models are still training. Try again in a few minutes.")
+            reply("The models are still training. Try again in a few minutes.")
         except Exception as e:
-            send(chat["id"], f"Could not get the forecast: {html.escape(str(e))[:200]}")
+            reply(f"Could not get the forecast: {html.escape(str(e))[:200]}")
     elif cmd == "/stats":
-        send(chat["id"], _stats_text())
+        reply(_stats_text())
     elif cmd == "/help":
-        send(chat["id"], HELP.format(d=settings.telegram_daily_hour))
+        reply(HELP.format(d=settings.telegram_daily_hour))
 
 
 def poll_once(timeout=25):
