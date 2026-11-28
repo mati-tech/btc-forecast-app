@@ -100,21 +100,14 @@ class _DashboardPageState extends State<DashboardPage> {
     return Scaffold(
       appBar: AppBar(
         title: const Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.currency_bitcoin, color: Color(0xFFF7931A)),
             SizedBox(width: 8),
-            Text('BTC Forecast'),
+            Flexible(child: Text('BTC Forecast', overflow: TextOverflow.ellipsis)),
           ],
         ),
         actions: [
-          if (_data != null)
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: Center(
-                child: Text('updated ${timeOnly(_data!.generatedAt)}',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: mutedColor)),
-              ),
-            ),
           IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh), onPressed: _loading ? null : _load),
         ],
       ),
@@ -262,7 +255,8 @@ class _Header extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               'Forecasts from the ${dateTime(data.baseCloseTime)} close at ${price(data.baseClose)}. '
-              'Each shows the chance BTC will be higher (UP) or lower (DOWN) than that close.',
+              'Each shows the chance BTC will be higher (UP) or lower (DOWN) than that close. '
+              'Updated ${timeOnly(data.generatedAt)}.',
               style: theme.textTheme.bodySmall?.copyWith(color: mutedColor),
             ),
             if (data.minutesSinceClose > 5 && data.minutesSinceClose < 60) ...[

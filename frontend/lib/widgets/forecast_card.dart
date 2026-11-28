@@ -62,10 +62,11 @@ class ForecastCard extends StatelessWidget {
     );
   }
 
-  Widget _header(ThemeData theme) => Row(
+  Widget _header(ThemeData theme) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(item.label, style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
-          const Spacer(),
+          const SizedBox(height: 2),
           Text('until ${dateTime(item.targetTime)}', style: theme.textTheme.bodySmall?.copyWith(color: mutedColor)),
         ],
       );
@@ -79,7 +80,10 @@ class ForecastCard extends StatelessWidget {
       children: [
         _header(theme),
         const SizedBox(height: 12),
-        Row(
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Icon(item.isUp ? Icons.trending_up : Icons.trending_down, color: color, size: 30),
@@ -91,13 +95,15 @@ class ForecastCard extends StatelessWidget {
                 style: theme.textTheme.headlineSmall?.copyWith(color: color, fontWeight: FontWeight.w700)),
           ],
         ),
+        ),
         const SizedBox(height: 10),
         ProbabilityBar(pUp: item.pUp!),
         const SizedBox(height: 6),
-        Row(
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 8,
           children: [
             Text('UP ${pct(item.pUp)}', style: theme.textTheme.bodySmall?.copyWith(color: upColor)),
-            const Spacer(),
             Text('DOWN ${pct(item.pDown)}', style: theme.textTheme.bodySmall?.copyWith(color: downColor)),
           ],
         ),

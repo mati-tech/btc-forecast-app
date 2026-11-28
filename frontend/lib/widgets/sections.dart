@@ -1,5 +1,3 @@
-import 'dart:ui' show FontFeature;
-
 import 'package:flutter/material.dart';
 
 import '../format.dart';
@@ -163,9 +161,17 @@ class HorizonDetail extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 5),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(child: Text(r[0], style: theme.textTheme.bodyMedium?.copyWith(color: mutedColor))),
-                      Text(r[1], style: theme.textTheme.bodyMedium),
+                      Expanded(
+                        flex: 3,
+                        child: Text(r[0], style: theme.textTheme.bodyMedium?.copyWith(color: mutedColor)),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: Text(r[1], textAlign: TextAlign.right, style: theme.textTheme.bodyMedium),
+                      ),
                     ],
                   ),
                 ),
@@ -218,7 +224,7 @@ class _HistoryRow extends StatelessWidget {
               style: theme.textTheme.bodySmall,
             ),
           ),
-          SizedBox(width: 60, child: Align(alignment: Alignment.centerRight, child: result)),
+          SizedBox(width: 72, child: Align(alignment: Alignment.centerRight, child: result)),
         ],
       ),
     );
