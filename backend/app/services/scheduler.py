@@ -10,7 +10,7 @@ import time
 
 from ..config import settings
 from ..ml.features import HOUR_MS
-from . import forecasting, training
+from . import forecasting, notifications, training
 
 log = logging.getLogger(__name__)
 _stop = threading.Event()
@@ -27,6 +27,10 @@ def cycle():
             training.train_models(todo)
     if training.active_records():
         forecasting.compute_and_store()
+        try:
+            notifications.notify_new_forecasts()
+        except Exception:
+            log.exception("telegram notification failed")
 
 
 def _loop():

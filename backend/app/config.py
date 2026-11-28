@@ -72,6 +72,17 @@ class Settings:
     static_dir: Path = field(default_factory=lambda: Path(os.getenv(
         "STATIC_DIR", str(Path(__file__).resolve().parents[2] / "frontend" / "build" / "web"))))
     timezone: str = field(default_factory=lambda: os.getenv("DISPLAY_TZ", "Europe/Moscow"))
+    public_url: str = field(default_factory=lambda: os.getenv("PUBLIC_URL", os.getenv("RENDER_EXTERNAL_URL", "")))
+
+    # Telegram notifications (enabled when the bot token is set)
+    telegram_bot_token: str = field(default_factory=lambda: (
+        os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN") or os.getenv("BOT_TOKEN") or "").strip())
+    telegram_chat_ids: str = field(default_factory=lambda: os.getenv("TELEGRAM_CHAT_ID", ""))   # optional, comma-separated
+    telegram_polling: bool = field(default_factory=lambda: _bool("TELEGRAM_POLLING", True))
+    telegram_api: str = field(default_factory=lambda: os.getenv("TELEGRAM_API", "https://api.telegram.org"))
+    telegram_daily_hour: int = field(default_factory=lambda: _int("TELEGRAM_DAILY_HOUR", 9))     # local time
+    telegram_weekly_day: int = field(default_factory=lambda: _int("TELEGRAM_WEEKLY_DAY", 0))     # 0 = Monday
+    telegram_horizons: str = field(default_factory=lambda: os.getenv("TELEGRAM_HORIZONS", "1h,4h,1d,1w").lower())
 
     @property
     def train_window_hours(self):

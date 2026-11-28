@@ -5,6 +5,7 @@ Tables
   funding    futures funding rates (every 8 hours)
   models     trained models (pickled), with their walk-forward test metrics
   forecasts  every forecast the server made, scored once the outcome is known
+  telegram_chats, app_state   Telegram subscribers and small bits of server state
 """
 import math
 from datetime import datetime, timezone
@@ -71,6 +72,23 @@ class Forecast(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     outcome_close: Mapped[float | None] = mapped_column(Float, nullable=True)
     correct: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+
+
+class TelegramChat(Base):
+    """Chats that receive the hourly Telegram messages (private chats and groups)."""
+    __tablename__ = "telegram_chats"
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    kind: Mapped[str] = mapped_column(String(20), default="private")      # private | group | supergroup | channel
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AppState(Base):
+    """Small key/value store (e.g. the last candle announced on Telegram)."""
+    __tablename__ = "app_state"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(500))
 
 
 def _make_engine(url):

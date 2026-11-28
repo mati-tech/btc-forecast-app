@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from . import db
 from .config import CODE_TO_HOURS, HORIZON_CODES, settings
-from .services import forecasting, market_data, scheduler, training
+from .services import forecasting, market_data, notifications, scheduler, training
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
@@ -20,8 +20,10 @@ async def lifespan(app: FastAPI):
     db.init_db()
     if settings.scheduler_enabled:
         scheduler.start()
+        notifications.start()
     yield
     scheduler.stop()
+    notifications.stop()
 
 
 app = FastAPI(title="BTC Forecast API", version="1.0.0", lifespan=lifespan,
@@ -58,7 +60,11 @@ def health():
             "training": {k: training.STATUS[k] for k in ("running", "message", "error", "started_at", "finished_at")},
             "latest_candle": forecasting.iso(market_data.latest_candle_open_time())
             if db_ok and market_data.latest_candle_open_time() else None,
-            "scheduler": scheduler.STATE}
+            "scheduler": scheduler.STATE,
+            "telegram": {"enabled": notifications.STATE["enabled"], "bot": notifications.STATE["bot_username"],
+                         "chats": len(notifications.recipients()) if db_ok and notifications.enabled() else 0,
+                         "last_sent": notifications.STATE["last_sent"],
+                         "last_error": notifications.STATE["last_error"]}}
 
 
 @app.get("/api/forecast")

@@ -78,6 +78,30 @@ Notes:
 - To retrain on demand, copy `ADMIN_TOKEN` from the service's Environment tab and run:
   `curl -X POST -H "X-Admin-Token: <token>" https://<your-service>.onrender.com/api/admin/retrain`
 
+## Telegram notifications
+
+Set `TELEGRAM_BOT_TOKEN` (from @BotFather) in the service's Environment tab. The bot then posts:
+
+| Forecast | When (Moscow time) | The message also shows |
+|---|---|---|
+| 1 hour | every hour | whether the forecast from 1 hour ago was right |
+| 4 hours | 00, 04, 08, 12, 16, 20 h | the result of the forecast from 4 hours ago |
+| 1 day | daily at 09:00 (`TELEGRAM_DAILY_HOUR`) | yesterday's 1-day forecast result |
+| 1 week | Mondays at 09:00 (`TELEGRAM_WEEKLY_DAY`, 0 = Monday) | last week's result |
+
+Forecasts due in the same hour arrive in one message. Who receives them:
+- **Yourself:** open the bot in Telegram and send `/start`.
+- **A group:** add the bot to the group. It says hello and posts there from then on.
+
+Commands: `/now` (the four current forecasts), `/stats` (live accuracy), `/stop`, `/start`, `/help`.
+`TELEGRAM_HORIZONS=4h,1d,1w` turns off the hourly messages; `TELEGRAM_CHAT_ID` adds fixed chat IDs.
+`/api/health` shows the bot's status and the number of chats.
+
+On Render's free plan the service sleeps after 15 minutes without visitors, and then no hourly
+messages are sent. To keep it awake, let a free service such as cron-job.org or UptimeRobot open
+`https://<your-service>.onrender.com/api/health` every 10 minutes. One service running all month
+fits into Render's 750 free hours.
+
 ## Run locally
 
 Backend (Python 3.12):
@@ -151,6 +175,10 @@ Use the same scikit-learn version as the server (1.6.1) so the saved models load
 | `SCHEDULER_ENABLED` | true | Hourly background updates |
 | `ADMIN_TOKEN` | – | Enables `POST /api/admin/retrain` |
 | `CORS_ORIGINS` | `*` | Only needed if the web app is hosted elsewhere |
+| `TELEGRAM_BOT_TOKEN` | – | Enables the Telegram bot |
+| `TELEGRAM_HORIZONS` | `1h,4h,1d,1w` | Which forecasts the bot posts |
+| `TELEGRAM_DAILY_HOUR` / `TELEGRAM_WEEKLY_DAY` | 9 / 0 | Time of the daily and weekly messages |
+| `DISPLAY_TZ` | `Europe/Moscow` | Time zone used in Telegram messages |
 
 ## Project structure
 
@@ -161,7 +189,7 @@ backend/
   app/ml/features.py        37 causal features (same as the notebook)
   app/ml/modeling.py        models, metrics, walk-forward test, predictor, Colab import
   app/ml/binance.py         Binance market data
-  app/services/             data sync, training, forecasting, hourly scheduler
+  app/services/             data sync, training, forecasting, hourly scheduler, Telegram bot
   tests/                    model + API tests with a simulated market
 frontend/
   lib/main.dart             app and theme
