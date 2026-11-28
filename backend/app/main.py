@@ -46,7 +46,7 @@ def _not_ready():
         "log": training.STATUS["log"][-8:], "error": training.STATUS["error"]})
 
 
-@app.get("/api/health")
+@app.api_route("/api/health", methods=["GET", "HEAD"])   # HEAD: uptime monitors such as UptimeRobot
 def health():
     try:
         with db.SessionLocal() as s:

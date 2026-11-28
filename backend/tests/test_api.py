@@ -26,6 +26,7 @@ def client():
 def test_before_training(client):
     r = client.get("/api/health")
     assert r.status_code == 200
+    assert client.head("/api/health").status_code == 200       # uptime monitors use HEAD
     assert r.json()["status"] == "ok" and r.json()["models"] == {}
 
     r = client.get("/api/forecast")
