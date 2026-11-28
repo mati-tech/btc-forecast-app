@@ -2,8 +2,12 @@ name: CI
 
 on:
   push:
+    branches-ignore: [ci-results]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   backend:
@@ -22,6 +26,7 @@ jobs:
     defaults:
       run:
         working-directory: backend
+        shell: bash -o pipefail {0}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,13 +34,16 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/requirements*.txt
-      - run: pip install -r requirements-dev.txt
+      - run: mkdir -p ../ci-logs && pip install -r requirements-dev.txt 2>&1 | tail -5 | tee ../ci-logs/backend.log
       - name: Tests on PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/btc_test
-        run: pytest -q
+        run: pytest -q 2>&1 | tee -a ../ci-logs/backend.log
       - name: API tests on SQLite
-        run: pytest -q tests/test_api.py
+        run: pytest -q tests/test_api.py 2>&1 | tee -a ../ci-logs/backend.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: log-backend, path: ci-logs/}
 
   frontend:
     name: Flutter analyze, test, build
@@ -43,6 +51,7 @@ jobs:
     defaults:
       run:
         working-directory: frontend
+        shell: bash -o pipefail {0}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -50,20 +59,27 @@ jobs:
           flutter-version: "3.32.0"
           channel: stable
           cache: true
-      - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos
-      - run: flutter test
-      - run: flutter build web --release
+      - run: mkdir -p ../ci-logs && flutter pub get 2>&1 | tee ../ci-logs/frontend.log
+      - run: flutter analyze --no-fatal-infos 2>&1 | tee -a ../ci-logs/frontend.log
+      - run: flutter test 2>&1 | tee -a ../ci-logs/frontend.log
+      - run: flutter build web --release 2>&1 | tee -a ../ci-logs/frontend.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: log-frontend, path: ci-logs/}
 
   docker:
     name: Docker image + smoke test
     needs: [backend, frontend]
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -o pipefail {0}
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t btc-forecast .
+      - run: mkdir -p ci-logs && docker build -t btc-forecast . 2>&1 | tail -40 | tee ci-logs/docker.log
       - name: Smoke test (API + web app from one container)
         run: |
+          {
           docker run -d --name app -p 8000:8000 -e SCHEDULER_ENABLED=false btc-forecast
           for i in $(seq 1 40); do curl -sf localhost:8000/api/health > /dev/null && break; sleep 2; done
           curl -sf localhost:8000/api/health
@@ -73,5 +89,32 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/api/forecast)
           test "$code" = "503"
           echo "smoke test passed"
+          } 2>&1 | tee -a ci-logs/docker.log
       - if: always()
-        run: docker logs app || true
+        run: docker logs app 2>&1 | tail -30 | tee -a ci-logs/docker.log || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: log-docker, path: ci-logs/}
+
+  # Temporary: publishes the job results and logs to the ci-results branch.
+  report:
+    needs: [backend, frontend, docker]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {path: logs, merge-multiple: true}
+      - name: Push results to ci-results branch
+        run: |
+          mkdir -p out && cp -r logs/* out/ 2>/dev/null || true
+          cat > out/SUMMARY.txt <<EOF
+          sha=${{ github.sha }}
+          backend=${{ needs.backend.result }}
+          frontend=${{ needs.frontend.result }}
+          docker=${{ needs.docker.result }}
+          EOF
+          cd out
+          git init -q -b ci-results
+          git config user.name ci && git config user.email ci@example.com
+          git add -A && git commit -qm "CI results for ${{ github.sha }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-results
