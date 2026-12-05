@@ -1,0 +1,52 @@
+#15 1.539 + test_api 0.7.4 (0.7.15 available)
+#15 1.539 + typed_data 1.4.0
+#15 1.539 + vector_math 2.1.4 (2.4.4 available)
+#15 1.539 + vm_service 15.0.0 (15.4.0 available)
+#15 1.539 + web 1.1.1 (1.1.2 available)
+#15 1.540 Changed 30 dependencies!
+#15 1.542 17 packages have newer versions incompatible with dependency constraints.
+#15 1.542 Try `flutter pub outdated` for more information.
+#15 DONE 2.3s
+
+#16 [web 5/6] COPY frontend/ ./
+#16 DONE 0.0s
+
+#17 [web 6/6] RUN flutter build web --release
+#17 0.141    Woah! You appear to be trying to run flutter as root.
+#17 0.141    We strongly recommend running the flutter tool without superuser privileges.
+#17 0.141   /
+#17 0.141 📎
+#17 0.253 Downloading Web SDK...                                           1,242ms
+#17 3.347 Compiling lib/main.dart for the Web...                          
+#17 25.40 Expected to find fonts for (MaterialIcons, packages/cupertino_icons/CupertinoIcons), but found (MaterialIcons). This usually means you are referring to font families in an IconData class but not including them in the assets section of your pubspec.yaml, are missing the package that would include them, or are missing "uses-material-design: true".
+#17 25.41 Font asset "MaterialIcons-Regular.otf" was tree-shaken, reducing it from 1645184 to 9028 bytes (99.5% reduction). Tree-shaking can be disabled by providing the --no-tree-shake-icons flag when building your app.
+#17 25.81 Compiling lib/main.dart for the Web...                             22.5s
+#17 25.81 ✓ Built build/web
+#17 DONE 25.9s
+
+#18 [stage-1 6/6] COPY --from=web /src/build/web ./static
+#18 DONE 0.0s
+
+#19 exporting to image
+#19 exporting layers
+#19 exporting layers 14.7s done
+#19 exporting manifest sha256:077c799f9a6e7c164754155f19cb88cbadae4af9080a6eb1ce6e7f0232b2506f done
+#19 exporting config sha256:0470f866be37718cecdae3ab181a3abcd61f72cc7148f32c9f9851be70b973cf done
+#19 exporting attestation manifest sha256:1f745605ffce7e1c6078b6d4eedc7a2cb535dea36f919e9caa0c5950f89097e2 done
+#19 exporting manifest list sha256:1642b20a11f3843e08acd019ad34d8f70318af067dd9b93b25d363dd0f0d171b done
+#19 naming to docker.io/library/btc-forecast:latest done
+#19 unpacking to docker.io/library/btc-forecast:latest
+#19 unpacking to docker.io/library/btc-forecast:latest 3.2s done
+#19 DONE 17.9s
+a946868c69af4ebfe6d378e5faa4802f6bb93ddefad81692f60fd6d08adde983
+{"status":"ok","database":"sqlite","models":{},"training":{"running":false,"message":"","error":null,"started_at":null,"finished_at":null},"latest_candle":null,"scheduler":{"last_cycle":null,"last_error":null},"telegram":{"enabled":false,"bot":null,"chats":0,"last_sent":null,"last_error":null}}
+smoke test passed
+INFO:     Started server process [7]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     172.17.0.1:48630 - "GET /api/health HTTP/1.1" 200 OK
+INFO:     172.17.0.1:48632 - "GET /api/health HTTP/1.1" 200 OK
+INFO:     172.17.0.1:48644 - "GET / HTTP/1.1" 200 OK
+INFO:     172.17.0.1:48654 - "GET /main.dart.js HTTP/1.1" 200 OK
+INFO:     172.17.0.1:48668 - "GET /api/forecast HTTP/1.1" 503 Service Unavailable
