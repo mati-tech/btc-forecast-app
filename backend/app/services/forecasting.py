@@ -68,7 +68,45 @@ def _test_summary(metrics, name):
             "confident_accuracy": conf.get("accuracy"), "confident_ci95": conf.get("ci95"),
             "coverage": conf.get("coverage"), "n_test": metrics.get("n_test"),
             "independent_periods": metrics.get("n_effective"), "prior_accuracy": prior.get("accuracy"),
-            "beats_prior": beats, "test_start": metrics.get("test_start"), "test_end": metrics.get("test_end")}
+            "beats_prior": beats, "test_start": metrics.get("test_start"), "test_end": metrics.get("test_end"),
+            "gated_accuracy": (m.get("gated") or {}).get("accuracy"), "gated_ci95": (m.get("gated") or {}).get("ci95"),
+            "gated_coverage": (m.get("gated") or {}).get("coverage"),
+            "by_regime": {r: {"share": b.get("share"), "accuracy": b.get("accuracy"),
+                              "confident_accuracy": b.get("confident_accuracy"), "confident_n": b.get("confident_n")}
+                          for r, b in (m.get("by_regime") or {}).items()}}
+
+
+def market_regime(feats_row, models):
+    """Current regime (majority over the horizon models' thresholds) and its measures."""
+    labels = [Predictor(tm).regime(feats_row)[0] for _, tm in models.values()]
+    labels = [x for x in labels if x]
+    if not labels:
+        return None
+    er, adx = feats_row.get("er_168"), feats_row.get("adx_1d")
+    ok = lambda v: v is not None and not (isinstance(v, float) and math.isnan(v))  # noqa: E731
+    return {"label": max(set(labels), key=labels.count), "efficiency": float(er) if ok(er) else None,
+            "adx": float(adx) * 100 if ok(adx) else None}
+
+
+def timeframe_view(f):
+    """Top-down picture: trend, change and RSI on 1h, 4h, 1d and 1w candles, plus agreement."""
+    def val(k):
+        v = f.get(k)
+        return None if v is None or (isinstance(v, float) and math.isnan(v)) else float(v)
+
+    rows = []
+    for label, trend, rsi, ret in (("1 hour", "macd", "rsi_14", "log_ret"), ("4 hours", "trend_4h", "rsi_4h", "ret_4h"),
+                                   ("1 day", "trend_1d", "rsi_1d", "ret_24h"), ("1 week", "trend_1w", "rsi_1w", "ret_168h")):
+        tr, rs, rt = val(trend), val(rsi), val(ret)
+        if tr is None or rs is None or rt is None:
+            continue
+        rows.append({"timeframe": label, "trend": "up" if tr > 0 else "down",
+                     "change": math.expm1(rt), "rsi": rs * 50 + 50})
+    agree = val("tf_agree")
+    return {"timeframes": rows,
+            "agreement": None if agree is None else {"score": agree, "up": int(round((agree + 1) / 2 * 6)), "total": 6},
+            "levels": {"dist_ma_50d": val("dist_ma_50d"), "dist_ma_200d": val("dist_ma_200d"),
+                       "range_pos_30d": val("range_pos_30d")}}
 
 
 def compute_and_store(models=None):
@@ -98,7 +136,8 @@ def compute_and_store(models=None):
                 continue
             min_edge = float(tm.cfg.get("min_edge") or 0.0)
             edge = abs(p_up - 0.5)
-            confident = edge >= min_edge if min_edge > 0 else edge >= 0.05
+            _, gated = Predictor(tm).regime(feats.iloc[-1].to_dict())
+            confident = (edge >= min_edge if min_edge > 0 else edge >= 0.05) and not gated
             if h in existing:  # model was replaced since: update the forecast
                 f = existing[h]
                 f.p_up, f.confident, f.model_id, f.model_name = p_up, confident, rec.id, rec.name
@@ -197,6 +236,7 @@ def get_forecasts(horizons=None):
     base = int(last.open_time)
     base_close_ms = base + HOUR_MS
     price = current_price()
+    last_feats = feats.iloc[-1].to_dict()
     items = []
     for h in settings.horizons:
         if horizons and h not in horizons:
@@ -213,9 +253,13 @@ def get_forecasts(horizons=None):
             continue
         p = float(f.p_up)
         min_edge = float(tm.cfg.get("min_edge") or 0.0) or 0.05   # same rule as compute_and_store
+        regime, gated = Predictor(tm).regime(last_feats)
         items.append({**item, "status": "ok", "p_up": p, "p_down": 1 - p,
                       "direction": "UP" if p >= 0.5 else "DOWN", "strength": _strength(abs(p - 0.5)),
-                      "confident": bool(f.confident), "threshold": min_edge,
+                      "confident": bool(f.confident) and not gated, "threshold": min_edge,
+                      "regime": regime, "no_signal": bool(gated),
+                      "blocked_regimes": tm.cfg.get("blocked_regimes", []),
+                      "feature_set": tm.cfg.get("feature_set", "v3"),
                       "model": rec.name, "model_source": rec.source,
                       "trained_until": iso(rec.trained_until), "test": _test_summary(rec.metrics, rec.name)})
     stale_min = (time.time() * 1000 - base_close_ms) / 60000
@@ -223,7 +267,8 @@ def get_forecasts(horizons=None):
             "base_close": float(last.close), "price_now": price,
             "minutes_since_close": round(stale_min, 1), "data_is_stale": base < last_closed_open_time(),
             "generated_at": datetime.now(timezone.utc).isoformat(), "forecasts": items,
-            "indicators": _indicators(feats.iloc[-1].to_dict()),
+            "indicators": _indicators(last_feats),
+            "regime": market_regime(last_feats, models), **timeframe_view(last_feats),
             "sync_errors": market_data.last_sync_errors()}
 
 
@@ -287,5 +332,9 @@ def get_models_info():
                     "trained_until": iso(rec.trained_until), "threshold": (rec.config or {}).get("min_edge"),
                     "features": len((rec.config or {}).get("feature_columns", [])),
                     "sources": (rec.config or {}).get("sources", []),
+                    "feature_set": (rec.config or {}).get("feature_set", "v3"),
+                    "blocked_regimes": (rec.config or {}).get("blocked_regimes", []),
+                    "regime_thresholds": (rec.config or {}).get("regime_thresholds"),
+                    "feature_comparison": m.get("feature_comparison"),
                     "test": _test_summary(m, rec.name), "comparison": models_cmp})
     return out

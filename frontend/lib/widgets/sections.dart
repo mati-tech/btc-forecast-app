@@ -144,6 +144,12 @@ class HorizonDetail extends StatelessWidget {
       if (test?.priorAccuracy != null) ['Baseline (always majority)', pct(test!.priorAccuracy)],
       if (test != null) ['Beats the baseline (DM test)', test.beatsPrior ? 'Yes (p < 0.05)' : 'Not proven'],
       if (test?.independentPeriods != null) ['Independent test periods', test!.independentPeriods!.toStringAsFixed(0)],
+      if (test?.gatedAccuracy != null)
+        ['Confident calls outside blocked regimes', '${pct(test!.gatedAccuracy)} ± ${pct(test.gatedCi95)}'],
+      if (item.featureSet != null)
+        ['Features', item.featureSet == 'v4' ? 'v4: with regimes and timeframes' : 'v3: v4 features did not help here'],
+      if (item.regime != null) ['Market regime now', item.regime!],
+      ['No signal in', item.blockedRegimes.isEmpty ? 'none (reliable in every regime)' : item.blockedRegimes.join(', ')],
       if (record != null) ['Live: right so far', record!.scored == 0 ? 'no scored forecasts yet' : '${pct(record!.accuracy)} of ${record!.scored}'],
     ];
     return Column(
@@ -178,6 +184,10 @@ class HorizonDetail extends StatelessWidget {
             ],
           ),
         ),
+        if (test != null && test.byRegime.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          RegimeSection(item: item, stats: test.byRegime),
+        ],
         const SizedBox(height: 12),
         SectionCard(
           title: 'Recent ${item.label} forecasts',
@@ -277,6 +287,135 @@ class TrainingView extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+
+/// Test accuracy of one horizon's model in each market regime.
+class RegimeSection extends StatelessWidget {
+  final ForecastItem item;
+  final Map<String, RegimeStats> stats;
+
+  const RegimeSection({super.key, required this.item, required this.stats});
+
+  static const order = ['trend up', 'trend down', 'range', 'mixed'];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final head = theme.textTheme.bodySmall?.copyWith(color: mutedColor);
+    Widget cell(String s, {Color? color, bool bold = false}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Text(s, style: TextStyle(color: color, fontWeight: bold ? FontWeight.w700 : null)),
+        );
+    return SectionCard(
+      title: 'Accuracy by market regime',
+      subtitle: 'Walk-forward test of the ${item.label} model. "Confident" counts only the calls it was sure about. '
+          '⛔ = no signal in that regime, because its confident calls there were not better than a coin flip on '
+          'validation data.',
+      child: Table(
+        columnWidths: const {0: FlexColumnWidth(4), 1: FlexColumnWidth(2), 2: FlexColumnWidth(2), 3: FlexColumnWidth(3)},
+        children: [
+          TableRow(children: [
+            Text('Regime', style: head),
+            Text('Time', style: head),
+            Text('Right', style: head),
+            Text('Confident right', style: head),
+          ]),
+          for (final r in order)
+            if (stats[r] != null)
+              TableRow(children: [
+                cell('${item.blockedRegimes.contains(r) ? '⛔ ' : ''}$r${r == item.regime ? '  ← now' : ''}',
+                    color: regimeColor(r), bold: r == item.regime),
+                cell(pct(stats[r]!.share, digits: 0)),
+                cell(pct(stats[r]!.accuracy)),
+                cell(stats[r]!.confidentN == 0
+                    ? '–'
+                    : '${pct(stats[r]!.confidentAccuracy)} of ${stats[r]!.confidentN}'),
+              ]),
+        ],
+      ),
+    );
+  }
+}
+
+/// Top-down picture: trend on 1h, 4h, 1d and 1w candles and how many signals agree.
+class TimeframesSection extends StatelessWidget {
+  final ForecastResponse data;
+
+  const TimeframesSection({super.key, required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final up = data.agreementUp;
+    final levels = <String>[
+      if (data.distMa50d != null) '${signedPct(data.distMa50d!, digits: 1)} from the 50-day average',
+      if (data.distMa200d != null) '${signedPct(data.distMa200d!, digits: 1)} from the 200-day average',
+      if (data.rangePos30d != null) 'at ${pct(data.rangePos30d, digits: 0)} of its 30-day range',
+    ];
+    return SectionCard(
+      title: 'Timeframes, top-down',
+      subtitle: 'Trend (fast vs slow average) on 1-hour, 4-hour, daily and weekly candles. Agreement counts these '
+          'four trends plus price above the 50- and 200-day averages.',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final r in data.timeframes)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  Expanded(flex: 3, child: Text(r.timeframe)),
+                  Expanded(
+                    flex: 3,
+                    child: Row(
+                      children: [
+                        Icon(r.up ? Icons.arrow_upward : Icons.arrow_downward, size: 16, color: directionColor(r.up)),
+                        const SizedBox(width: 4),
+                        Flexible(child: Text(r.up ? 'up' : 'down', style: TextStyle(color: directionColor(r.up)))),
+                      ],
+                    ),
+                  ),
+                  Expanded(flex: 3, child: Text(signedPct(r.change), textAlign: TextAlign.right)),
+                  Expanded(
+                    flex: 4,
+                    child: Text(
+                      'RSI ${r.rsi.round()}${r.rsi > 70 ? ' high' : r.rsi < 30 ? ' low' : ''}',
+                      textAlign: TextAlign.right,
+                      style: theme.textTheme.bodySmall?.copyWith(color: mutedColor),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (up != null) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                for (var i = 0; i < data.agreementTotal; i++)
+                  Expanded(
+                    child: Container(
+                      height: 8,
+                      margin: const EdgeInsets.symmetric(horizontal: 2),
+                      decoration: BoxDecoration(
+                        color: i < up ? upColor : downColor.withValues(alpha: 0.7),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text('$up of ${data.agreementTotal} signals point up', style: theme.textTheme.bodyMedium),
+          ],
+          if (levels.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text('Price is ${levels.join(', ')}.', style: theme.textTheme.bodySmall?.copyWith(color: mutedColor)),
+          ],
+        ],
       ),
     );
   }

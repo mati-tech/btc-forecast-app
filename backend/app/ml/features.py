@@ -1,4 +1,4 @@
-"""Feature engineering, copied from the research notebook (btc_forecast_v3.ipynb).
+"""Feature engineering, copied from the research notebook (btc_forecast_v4.ipynb).
 
 Keep this file identical in behaviour to the notebook: models trained in Colab are
 only compatible with the server if both compute exactly the same features.
@@ -56,7 +56,7 @@ def build_frame(sources: dict) -> pd.DataFrame:
 # The feature list adapts to the sources that downloaded successfully, and the saved model remembers it.
 
 # %%
-MIN_HISTORY = 750   # candles needed before every feature is defined (30-day average)
+MIN_HISTORY = 4900  # candles needed before every feature is defined (200-day average = 4800 h)
 TABULAR_LAGS = 5
 
 
@@ -70,6 +70,64 @@ def _rsi(close, n=14):
 
 def _z(x, n):
     return (x - x.rolling(n).mean()) / (x.rolling(n).std() + 1e-9)
+
+
+def _ema_trend(close, fast=12, slow=26):
+    return (close.ewm(span=fast, adjust=False, min_periods=slow).mean()
+            - close.ewm(span=slow, adjust=False, min_periods=slow).mean()) / close
+
+
+def _on_timeframe(series, step, func):
+    """Indicator on `step`-hour candles ending at every hour (each phase t, t-step, ... separately; causal)."""
+    vals, out = series.to_numpy(np.float64), np.full(len(series), np.nan)
+    for o in range(step):
+        idx = np.arange(o, len(vals), step)
+        if len(idx) > 2:
+            out[idx] = func(pd.Series(vals[idx])).to_numpy()
+    return pd.Series(out, index=series.index)
+
+
+def _adx(high, low, close, n=14):
+    """Wilder's ADX and the signed directional difference (+DI − −DI), both scaled to [−1, 1]."""
+    up, down = high.diff(), -low.diff()
+    plus_dm = pd.Series(np.where((up > down) & (up > 0), up, 0.0), index=high.index)
+    minus_dm = pd.Series(np.where((down > up) & (down > 0), down, 0.0), index=high.index)
+    prev = close.shift(1)
+    tr = pd.concat([high - low, (high - prev).abs(), (low - prev).abs()], axis=1).max(axis=1)
+    wilder = dict(alpha=1 / n, adjust=False, min_periods=n)
+    atr = tr.ewm(**wilder).mean()
+    pdi = 100 * plus_dm.ewm(**wilder).mean() / (atr + 1e-12)
+    mdi = 100 * minus_dm.ewm(**wilder).mean() / (atr + 1e-12)
+    dx = 100 * (pdi - mdi).abs() / (pdi + mdi + 1e-12)
+    return dx.ewm(**wilder).mean() / 100, (pdi - mdi) / 100
+
+
+def _adx_on_timeframe(h, l, c, step, n=14):
+    """ADX on `step`-hour candles ending at every hour."""
+    hh, ll = h.rolling(step).max().to_numpy(), l.rolling(step).min().to_numpy()
+    cc = c.to_numpy(np.float64)
+    adx, di = np.full(len(c), np.nan), np.full(len(c), np.nan)
+    for o in range(step):
+        idx = np.arange(o, len(cc), step)
+        if len(idx) > n + 2:
+            a, d = _adx(pd.Series(hh[idx]), pd.Series(ll[idx]), pd.Series(cc[idx]), n)
+            adx[idx], di[idx] = a.to_numpy(), d.to_numpy()
+    return pd.Series(adx, index=c.index), pd.Series(di, index=c.index)
+
+
+def _efficiency_ratio(c, n):
+    return (c - c.shift(n)).abs() / (c.diff().abs().rolling(n).sum() + 1e-12)
+
+
+def _variance_ratio(lr, k, window):
+    rk = lr.rolling(k).sum()
+    return rk.rolling(window).var() / (k * lr.rolling(window).var() + 1e-18)
+
+
+MTF_FEATURES = ["rsi_4h", "rsi_1d", "rsi_1w", "trend_4h", "trend_1d", "trend_1w", "dist_ma_50d",
+                "dist_ma_200d", "range_pos_30d", "adx_1h", "adx_1d", "di_1d", "tf_agree"]
+REGIME_FEATURES = ["er_24", "er_168", "vr_4_168", "vr_24_720", "vol_pct_30d", "range_width_168"]
+V4_FEATURES = MTF_FEATURES + REGIME_FEATURES
 
 
 def compute_features(frame: pd.DataFrame) -> pd.DataFrame:
@@ -137,6 +195,27 @@ def compute_features(frame: pd.DataFrame) -> pd.DataFrame:
         f["q_last_ret"] = df["q_last_ret"].astype(float)
         f["q_vol"] = df["q_vol"].astype(float)
 
+    # --- v4: higher timeframes (4-hour, daily, weekly candles ending at every hour)
+    for name, step in (("4h", 4), ("1d", 24), ("1w", 168)):
+        f[f"rsi_{name}"] = (_on_timeframe(c, step, lambda s: _rsi(s, 14)) - 50) / 50
+        f[f"trend_{name}"] = _on_timeframe(c, step, _ema_trend)
+    f["dist_ma_50d"] = c / c.rolling(50 * 24).mean() - 1
+    f["dist_ma_200d"] = c / c.rolling(200 * 24).mean() - 1
+    lo30, hi30 = l.rolling(720).min(), h.rolling(720).max()
+    f["range_pos_30d"] = (c - lo30) / (hi30 - lo30 + 1e-9)
+    f["adx_1h"], _ = _adx(h, l, c, 14)
+    f["adx_1d"], f["di_1d"] = _adx_on_timeframe(h, l, c, 24, 14)
+    signals = pd.concat([np.sign(f["macd"]), np.sign(f["trend_4h"]), np.sign(f["trend_1d"]), np.sign(f["trend_1w"]),
+                         np.sign(f["dist_ma_50d"]), np.sign(f["dist_ma_200d"])], axis=1)
+    f["tf_agree"] = signals.mean(axis=1, skipna=False)   # +1 = every timeframe up, −1 = every timeframe down
+    # --- v4: market regime measures
+    f["er_24"] = _efficiency_ratio(c, 24)
+    f["er_168"] = _efficiency_ratio(c, 168)
+    f["vr_4_168"] = np.log(_variance_ratio(lr, 4, 168))
+    f["vr_24_720"] = np.log(_variance_ratio(lr, 24, 720))
+    f["vol_pct_30d"] = f["vol_24"].rolling(720).rank(pct=True)
+    f["range_width_168"] = np.log(hi / lo)
+
     out = pd.DataFrame(f).replace([np.inf, -np.inf], np.nan)
     out.iloc[: MIN_HISTORY - 1] = np.nan  # warm-up period
     return out
@@ -172,6 +251,9 @@ class Dataset:
     sources: list
     horizon: int
     window: int
+    er168: np.ndarray = None    # regime inputs, kept for every feature set
+    ret168: np.ndarray = None
+    feature_set: str = "v4"
 
     @property
     def times(self):
@@ -181,14 +263,17 @@ class Dataset:
         return self.features[:, self.feature_columns.index(name)]
 
 
-def build_dataset(frame, sources, horizon, window):
+def build_dataset(frame, sources, horizon, window, feature_set="v4"):
+    """feature_set="v3" drops the v4 features; the valid hours are identical for both sets."""
     frame = frame.sort_values("open_time").reset_index(drop=True)
-    feats = compute_features(frame)
+    feats_all = compute_features(frame)
+    feats = feats_all if feature_set == "v4" else feats_all.drop(columns=V4_FEATURES)
     tab = tabular_features(feats)
+    tab_all = tabular_features(feats_all)
     y, fut = make_labels(frame, horizon)
 
-    ok = feats.notna().all(axis=1)
-    valid = ok & tab.notna().all(axis=1) & y.notna()
+    ok = feats_all.notna().all(axis=1)
+    valid = ok & tab_all.notna().all(axis=1) & y.notna()
     valid &= ok.astype(int).rolling(window).sum() == window
     imp = frame["imputed"].astype(int)
     bad = imp.rolling(window, min_periods=1).max() > 0
@@ -200,4 +285,6 @@ def build_dataset(frame, sources, horizon, window):
     return Dataset(frame=frame, features=feats.to_numpy(np.float64), tabular=tab.to_numpy(np.float64),
                    y=y.to_numpy(np.float64), future_ret=fut.to_numpy(np.float64), positions=positions,
                    feature_columns=list(feats.columns), tab_columns=list(tab.columns),
-                   sources=list(sources), horizon=horizon, window=window)
+                   sources=list(sources), horizon=horizon, window=window,
+                   er168=feats_all["er_168"].to_numpy(np.float64), ret168=feats_all["ret_168h"].to_numpy(np.float64),
+                   feature_set=feature_set)

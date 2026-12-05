@@ -68,7 +68,8 @@ def horizons_needing_training():
             out.append(h)
             continue
         created = rec.created_at if rec.created_at.tzinfo else rec.created_at.replace(tzinfo=timezone.utc)
-        if rec.source == "server" and now - created > limit:
+        old_version = (rec.config or {}).get("version", 0) < 4     # trained before regimes existed
+        if rec.source == "server" and (now - created > limit or old_version):
             out.append(h)
     return out
 

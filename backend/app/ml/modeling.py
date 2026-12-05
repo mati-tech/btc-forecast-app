@@ -179,6 +179,44 @@ def diebold_mariano(loss_a, loss_b, h=1):
 
 
 
+# --------------------------------------------------------------------------- market regimes
+
+REGIMES = ["trend up", "trend down", "range", "mixed"]
+
+
+def regime_thresholds(er168):
+    """Efficiency-ratio terciles of the training period (range below the first, trend above the second)."""
+    er168 = er168[~np.isnan(er168)]
+    return [float(np.quantile(er168, 1 / 3)), float(np.quantile(er168, 2 / 3))]
+
+
+def regime_labels(er168, ret168, thresholds):
+    lo, hi = thresholds
+    lab = np.full(len(er168), "mixed", dtype=object)
+    lab[er168 <= lo] = "range"
+    lab[(er168 >= hi) & (ret168 > 0)] = "trend up"
+    lab[(er168 >= hi) & (ret168 <= 0)] = "trend down"
+    return lab
+
+
+def regime_gate(y_cal, p_cal, act_cal, reg_cal):
+    """Regimes where the model's confident validation calls were no better than a coin flip."""
+    blocked = []
+    for r in REGIMES:
+        s = act_cal & (reg_cal == r)
+        if s.sum() >= settings.gate_min_n and ((p_cal[s] >= 0.5) == y_cal[s]).mean() <= settings.gate_max_acc:
+            blocked.append(r)
+    return blocked
+
+
+def _regime_stats(y, p, act, sel):
+    n, nc = int(sel.sum()), int((sel & act).sum())
+    return {"share": float(sel.mean()), "n": n,
+            "accuracy": float(((p[sel] >= 0.5) == y[sel]).mean()) if n else None,
+            "confident_n": nc,
+            "confident_accuracy": float(((p[sel & act] >= 0.5) == y[sel & act]).mean()) if nc else None}
+
+
 # --------------------------------------------------------------------------- walk-forward
 
 def walk_forward_splits(n, n_folds, test_size, embargo, train_window=None, min_train=3000):
@@ -234,30 +272,47 @@ def evaluate_horizon(ds, folds, test_size, progress=None):
     names = ["prior", "momentum", "logreg", "gboost", "ensemble"]
     oos = {m: np.full(n, np.nan) for m in names}
     act = {m: np.zeros(n, dtype=bool) for m in names}
+    act_g = {m: np.zeros(n, dtype=bool) for m in names}
+    blocked = {m: [] for m in names}
+    reg_oos = np.full(n, "", dtype=object)
     splits = list(walk_forward_splits(n, folds, test_size, h, settings.train_window_hours, settings.min_train))
     for k, (tr, te) in enumerate(splits):
         fit_i, es_i, cal_i = split_train(tr, settings.es_frac, settings.cal_frac, h)
         base_i = np.concatenate([fit_i, es_i])
         cal_p, test_p, _ = _fit_members(ds, base_i, cal_i, te)
         y_cal = ds.y[pos[cal_i]]
+        th = regime_thresholds(ds.er168[pos[fit_i]])
+        reg_cal = regime_labels(ds.er168[pos[cal_i]], ds.ret168[pos[cal_i]], th)
+        reg_te = regime_labels(ds.er168[pos[te]], ds.ret168[pos[te]], th)
+        reg_oos[te] = reg_te
         for m in names:
+            edge = choose_edge(y_cal, cal_p[m])
             oos[m][te] = test_p[m]
-            act[m][te] = np.abs(test_p[m] - 0.5) >= choose_edge(y_cal, cal_p[m])
+            act[m][te] = np.abs(test_p[m] - 0.5) >= edge
+            b = regime_gate(y_cal, cal_p[m], np.abs(cal_p[m] - 0.5) >= edge, reg_cal)
+            blocked[m].append(b)
+            act_g[m][te] = act[m][te] & ~np.isin(reg_te, b)
         if progress:
-            progress(f"{h}h: test fold {k + 1}/{len(splits)} done")
+            progress(f"{h}h ({ds.feature_set} features): test fold {k + 1}/{len(splits)} done")
 
     idx = np.flatnonzero(~np.isnan(oos["prior"]))
     y = ds.y[pos[idx]]
     losses = {m: log_loss_per_sample(y, oos[m][idx]) for m in names}
     models = {}
+    reg = reg_oos[idx]
     for m in names:
-        p = oos[m][idx]
-        models[m] = {**classification_metrics(y, p, h), "confident": selective_metrics(y, p, act[m][idx], h)}
+        p, a = oos[m][idx], act[m][idx]
+        models[m] = {**classification_metrics(y, p, h), "confident": selective_metrics(y, p, a, h),
+                     "gated": {**selective_metrics(y, p, act_g[m][idx], h), "blocked_per_fold": blocked[m]},
+                     "by_regime": {r: _regime_stats(y, p, a, reg == r) for r in REGIMES}}
         if m != "prior":
             models[m]["dm_vs_prior"] = diebold_mariano(losses[m], losses["prior"], h)
     best = min((m for m in names if m != "prior"), key=lambda m: models[m]["log_loss"])
     times = ds.times
-    return {"horizon": h, "n_test": int(len(idx)), "n_effective": float(len(idx) / h),
+    return {"horizon": h, "feature_set": ds.feature_set, "n_features": len(ds.feature_columns),
+            "regime_share": {r: float((reg == r).mean()) for r in REGIMES},
+            "_oos": {m: oos[m][idx] for m in names}, "_y": y,
+            "n_test": int(len(idx)), "n_effective": float(len(idx) / h),
             "test_up_rate": float(y.mean()), "folds": len(splits),
             "test_start": str(times.iloc[pos[idx[0]]]), "test_end": str(times.iloc[pos[idx[-1]]]),
             "models": models, "best_model": best}
@@ -295,7 +350,11 @@ def train_final(ds, model_name):
     member_names = ENSEMBLE_MEMBERS if model_name == "ensemble" else [model_name]
     members = [fitted[m] for m in member_names]
     min_edge = choose_edge(ds.y[pos[cal_i]], cal_p[model_name])
-    cfg = {"version": 3, "name": model_name, "members": [{"kind": "sklearn", "name": m} for m in member_names],
+    thresholds = regime_thresholds(ds.er168[pos[fit_i]])
+    reg_cal = regime_labels(ds.er168[pos[cal_i]], ds.ret168[pos[cal_i]], thresholds)
+    blocked = regime_gate(ds.y[pos[cal_i]], cal_p[model_name], np.abs(cal_p[model_name] - 0.5) >= min_edge, reg_cal)
+    cfg = {"version": 4, "name": model_name, "members": [{"kind": "sklearn", "name": m} for m in member_names],
+           "feature_set": ds.feature_set, "regime_thresholds": thresholds, "blocked_regimes": blocked,
            "feature_columns": ds.feature_columns, "tab_columns": ds.tab_columns, "scaler": None,
            "sources": ds.sources, "window": ds.window, "horizon": h, "min_edge": min_edge,
            "trained_from": int(ds.frame["open_time"].iloc[pos[tr[0]]]),
@@ -305,15 +364,43 @@ def train_final(ds, model_name):
     return members, cfg
 
 
+def compare_feature_sets(rep4, rep3, h):
+    """Same models, same test hours: v4 vs v3 features (DM on log loss; negative = v4 better)."""
+    y = rep4["_y"]
+    out = {}
+    for m in rep3["models"]:
+        if m == "prior" or m not in rep4["models"]:
+            continue
+        a, b = rep4["models"][m], rep3["models"][m]
+        dm = diebold_mariano(log_loss_per_sample(y, rep4["_oos"][m]), log_loss_per_sample(y, rep3["_oos"][m]), h)
+        out[m] = {"v3_accuracy": b["accuracy"], "v4_accuracy": a["accuracy"], "v3_log_loss": b["log_loss"],
+                  "v4_log_loss": a["log_loss"], "v3_gated_accuracy": b["gated"]["accuracy"],
+                  "v4_gated_accuracy": a["gated"]["accuracy"], "dm_stat": dm["dm_stat"], "dm_p": dm["p_value"]}
+    return out
+
+
 def train_horizon(frame, sources, horizon, folds=None, test_size=None, progress=None) -> TrainedModel:
-    """Walk-forward evaluation, choose the best model by test log loss, then train it on recent data."""
+    """Walk-forward test with v4 features (and v3 for comparison), keep the best model by test log loss
+    across both feature sets, then train it on the most recent data."""
     folds = folds or settings.eval_folds
     test_size = test_size or settings.test_hours
-    ds = build_dataset(frame, sources, horizon, WINDOW)
-    report = evaluate_horizon(ds, folds, test_size, progress)
-    best = report["best_model"]
-    members, cfg = train_final(ds, best)
-    log.info("horizon %sh: best=%s acc=%.4f", horizon, best, report["models"][best]["accuracy"])
+    datasets = {"v4": build_dataset(frame, sources, horizon, WINDOW, "v4")}
+    reports = {"v4": evaluate_horizon(datasets["v4"], folds, test_size, progress)}
+    if settings.compare_v3:
+        datasets["v3"] = build_dataset(frame, sources, horizon, WINDOW, "v3")
+        reports["v3"] = evaluate_horizon(datasets["v3"], folds, test_size, progress)
+    fs, best = min(((s, m) for s, r in reports.items() for m in r["models"] if m != "prior"),
+                   key=lambda sm: reports[sm[0]]["models"][sm[1]]["log_loss"])
+    members, cfg = train_final(datasets[fs], best)
+    report = dict(reports[fs])
+    report["best_model"] = best
+    if "v3" in reports:
+        report["feature_comparison"] = compare_feature_sets(reports["v4"], reports["v3"], horizon)
+    for r in reports.values():
+        r.pop("_oos", None), r.pop("_y", None)
+    report.pop("_oos", None), report.pop("_y", None)
+    log.info("horizon %sh: best=%s (%s features) acc=%.4f blocked=%s", horizon, best, fs,
+             report["models"][best]["accuracy"], cfg["blocked_regimes"])
     return TrainedModel(horizon=horizon, name=best, members=members, cfg=cfg, metrics=report)
 
 
@@ -329,6 +416,15 @@ class Predictor:
     @property
     def history_needed(self):
         return max(MIN_HISTORY + self.cfg.get("window", WINDOW), 600)
+
+    def regime(self, features_row):
+        """(regime of the latest hour with this model's thresholds, True if the model gives no signal there)."""
+        th = self.cfg.get("regime_thresholds")
+        er, r168 = features_row.get("er_168"), features_row.get("ret_168h")
+        if not th or er is None or r168 is None or np.isnan(er) or np.isnan(r168):
+            return None, False
+        label = regime_labels(np.array([er]), np.array([r168]), th)[0]
+        return label, label in self.cfg.get("blocked_regimes", [])
 
     def predict(self, frame=None, features=None):
         feats = compute_features(frame) if features is None else features

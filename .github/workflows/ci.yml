@@ -2,11 +2,12 @@ name: CI
 
 on:
   push:
+    branches-ignore: [ci-results]
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   backend:
@@ -100,7 +101,7 @@ jobs:
       - run: python backend/tests/screenshots.py http://localhost:8765/ ci-logs/screens
       - if: always()
         uses: actions/upload-artifact@v4
-        with: {name: screenshots, path: ci-logs/screens/}
+        with: {name: log-screens, path: ci-logs/}
 
   docker:
     name: Docker image + smoke test
@@ -130,3 +131,27 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: {name: log-docker, path: ci-logs/}
+
+  # Temporary: publishes job results, logs and screenshots to the ci-results branch.
+  report:
+    needs: [backend, frontend, docker, screenshots]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {path: logs, pattern: "log-*", merge-multiple: true}
+      - name: Push results to ci-results branch
+        run: |
+          mkdir -p out && cp -r logs/* out/ 2>/dev/null || true
+          cat > out/SUMMARY.txt <<EOF
+          sha=${{ github.sha }}
+          backend=${{ needs.backend.result }}
+          frontend=${{ needs.frontend.result }}
+          docker=${{ needs.docker.result }}
+          screenshots=${{ needs.screenshots.result }}
+          EOF
+          cd out
+          git init -q -b ci-results
+          git config user.name ci && git config user.email ci@example.com
+          git add -A && git commit -qm "CI results for ${{ github.sha }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-results

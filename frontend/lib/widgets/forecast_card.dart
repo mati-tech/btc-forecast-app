@@ -72,7 +72,8 @@ class ForecastCard extends StatelessWidget {
       );
 
   Widget _ok(ThemeData theme) {
-    final color = directionColor(item.isUp);
+    // When the model gives no signal in this regime, show the lean in grey.
+    final color = item.noSignal ? mutedColor : directionColor(item.isUp);
     final test = item.test;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -115,17 +116,23 @@ class ForecastCard extends StatelessWidget {
           spacing: 6,
           runSpacing: 6,
           children: [
-            _Chip(
-              text: item.confident ? 'Confident' : 'Weak signal',
-              color: item.confident ? theme.colorScheme.primary : mutedColor,
-              icon: item.confident ? Icons.verified : Icons.radio_button_unchecked,
-            ),
+            if (item.noSignal)
+              _Chip(text: 'No signal: ${item.regime ?? 'regime'}', color: warnColor, icon: Icons.block)
+            else
+              _Chip(
+                text: item.confident ? 'Confident' : 'Weak signal',
+                color: item.confident ? theme.colorScheme.primary : mutedColor,
+                icon: item.confident ? Icons.verified : Icons.radio_button_unchecked,
+              ),
             _Chip(text: item.strength ?? '', color: mutedColor),
           ],
         ),
         if (test?.accuracy != null) ...[
           const SizedBox(height: 10),
-          Text('Test accuracy ${pct(test!.accuracy)} ± ${pct(test.ci95)}',
+          Text(
+              test!.gatedAccuracy != null
+                  ? 'Test accuracy ${pct(test.accuracy)} ± ${pct(test.ci95)} · confident ${pct(test.gatedAccuracy)}'
+                  : 'Test accuracy ${pct(test.accuracy)} ± ${pct(test.ci95)}',
               style: theme.textTheme.bodySmall?.copyWith(color: mutedColor)),
         ],
       ],
@@ -168,7 +175,7 @@ class _Chip extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[Icon(icon, size: 14, color: color), const SizedBox(width: 4)],
-          Text(text, style: TextStyle(fontSize: 12, color: color)),
+          Flexible(child: Text(text, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: color))),
         ],
       ),
     );

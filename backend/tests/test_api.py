@@ -49,8 +49,16 @@ def test_train_and_forecast(client):
     for f in data["forecasts"]:
         assert f["status"] == "ok", f
         assert 0 < f["p_up"] < 1 and abs(f["p_up"] + f["p_down"] - 1) < 1e-9
+        assert f["regime"] in ("trend up", "trend down", "range", "mixed")
+        assert f["no_signal"] == (f["regime"] in f["blocked_regimes"])
+        assert not (f["no_signal"] and f["confident"])
+        assert f["feature_set"] in ("v3", "v4")
+        assert f["test"]["gated_coverage"] is not None and len(f["test"]["by_regime"]) == 4
         assert f["direction"] in ("UP", "DOWN")
         assert f["test"]["accuracy"] is not None and f["test"]["ci95"] > 0
+    assert data["regime"]["label"] in ("trend up", "trend down", "range", "mixed")
+    assert [r["timeframe"] for r in data["timeframes"]] == ["1 hour", "4 hours", "1 day", "1 week"]
+    assert data["agreement"]["total"] == 6 and 0 <= data["agreement"]["up"] <= 6
     assert len(data["indicators"]) >= 8
 
     # second request reuses the stored forecasts
@@ -70,6 +78,7 @@ def test_prices_models_and_admin(client):
 
     models = client.get("/api/models").json()["models"]
     assert all(m["trained"] for m in models)
+    assert all(m["feature_set"] in ("v3", "v4") and m["feature_comparison"] for m in models)
     assert set(models[0]["comparison"]) == {"prior", "momentum", "logreg", "gboost", "ensemble"}
 
     assert client.post("/api/admin/retrain").status_code == 403
@@ -152,6 +161,7 @@ def telegram(monkeypatch):
     from app.services import notifications
     fake = FakeTelegram()
     monkeypatch.setattr(settings, "telegram_bot_token", "TEST-TOKEN")
+    monkeypatch.setattr(settings, "telegram_horizons", "1h,4h,1d,1w")
     monkeypatch.setattr(notifications, "_session", fake)
     monkeypatch.setattr(notifications, "_poll_session", fake)
     return fake
@@ -205,17 +215,24 @@ def test_telegram_topic(client, telegram):
     assert notifications._get_state("telegram_offset") == "12"
 
 
-def test_telegram_schedule():
+def test_telegram_schedule(monkeypatch):
     from datetime import datetime, timezone
+    from app.config import settings
     from app.services.notifications import due_horizons
 
     def base_for(utc_close):   # base candle opens one hour before it closes
         return int(utc_close.replace(tzinfo=timezone.utc).timestamp() * 1000) - HOUR
 
-    assert due_horizons(base_for(datetime(2026, 11, 30, 6))) == [1, 24, 168]   # Monday 09:00 Moscow
-    assert due_horizons(base_for(datetime(2026, 12, 1, 6))) == [1, 24]         # Tuesday 09:00
-    assert due_horizons(base_for(datetime(2026, 12, 1, 9))) == [1, 4]          # 12:00
-    assert due_horizons(base_for(datetime(2026, 12, 1, 10))) == [1]            # 13:00
+    # default: no 1-hour messages
+    assert settings.telegram_horizons == "4h,1d,1w"
+    assert due_horizons(base_for(datetime(2026, 11, 30, 6))) == [24, 168]      # Monday 09:00 Moscow
+    assert due_horizons(base_for(datetime(2026, 12, 1, 6))) == [24]            # Tuesday 09:00
+    assert due_horizons(base_for(datetime(2026, 12, 1, 9))) == [4]             # 12:00
+    assert due_horizons(base_for(datetime(2026, 12, 1, 10))) == []             # 13:00: nothing
+    # with 1-hour switched on
+    monkeypatch.setattr(settings, "telegram_horizons", "1h,4h,1d,1w")
+    assert due_horizons(base_for(datetime(2026, 11, 30, 6))) == [1, 24, 168]
+    assert due_horizons(base_for(datetime(2026, 12, 1, 10))) == [1]
 
 
 def test_telegram_hourly_message_with_result(client, telegram):
@@ -233,6 +250,7 @@ def test_telegram_hourly_message_with_result(client, telegram):
     assert (chat, thread) == (-100222, 77)
     assert "close" in text and "1 hour" in text
     assert "Result of" in text and "right" in text
+    assert "Market:" in text and "Timeframes:" in text and "signals up" in text
     print("\n--- hourly ---\n" + text)
     assert notifications.notify_new_forecasts() == 0          # never twice for the same hour
 
@@ -294,3 +312,33 @@ def test_hourly_job_sends_message_even_if_training_fails(client, telegram, monke
     status = telegram.sent[-1][2]
     print("\n--- /status ---\n" + status)
     assert "Server status" in status and "1 hour:" in status and "Chats receiving messages" in status
+
+
+def test_old_models_are_retrained(client):
+    """Models saved before v4 (no regimes) are retrained automatically after the update."""
+    from sqlalchemy import update
+    from app.db import ModelRecord, SessionLocal
+    from app.services import training
+    rid = training.active_records()[4].id
+    with SessionLocal() as s:
+        rec = s.get(ModelRecord, rid)
+        cfg = dict(rec.config); cfg["version"] = 3
+        s.execute(update(ModelRecord).where(ModelRecord.id == rid).values(config=cfg))
+        s.commit()
+    assert 4 in training.horizons_needing_training()
+
+
+def test_missing_old_history_is_backfilled(client):
+    """When HISTORY_DAYS grows (v4 needs ~1000 days) the server fetches the older candles once."""
+    from sqlalchemy import delete, func, select
+    from app.db import Candle, SessionLocal
+    from app.services import market_data
+    with SessionLocal() as s:
+        first = s.execute(select(func.min(Candle.open_time)).where(Candle.source == "btc_1h")).scalar()
+        s.execute(delete(Candle).where(Candle.source == "btc_1h", Candle.open_time < first + 10 * 24 * HOUR))
+        s.commit()
+    market_data._backfilled.clear()
+    market_data.sync_market_data(force=True)
+    with SessionLocal() as s:
+        again = s.execute(select(func.min(Candle.open_time)).where(Candle.source == "btc_1h")).scalar()
+    assert again <= first + HOUR

@@ -3,6 +3,15 @@ import 'package:flutter/material.dart';
 const upColor = Color(0xFF22C55E);
 const downColor = Color(0xFFEF4444);
 const mutedColor = Color(0xFF9AA3AF);
+const warnColor = Color(0xFFF59E0B);
+
+/// Colour of a market regime label.
+Color regimeColor(String? regime) => switch (regime) {
+      'trend up' => upColor,
+      'trend down' => downColor,
+      'range' => const Color(0xFF60A5FA),
+      _ => mutedColor,
+    };
 
 String pct(double? v, {int digits = 1}) => v == null ? '–' : '${(v * 100).toStringAsFixed(digits)}%';
 

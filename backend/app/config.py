@@ -49,7 +49,7 @@ class Settings:
     use_15m: bool = field(default_factory=lambda: _bool("USE_15M", True))
     spot_base: str = field(default_factory=lambda: os.getenv("SPOT_BASE", "https://data-api.binance.vision"))
     futures_base: str = field(default_factory=lambda: os.getenv("FUTURES_BASE", "https://fapi.binance.com"))
-    history_days: int = field(default_factory=lambda: _int("HISTORY_DAYS", 800))
+    history_days: int = field(default_factory=lambda: _int("HISTORY_DAYS", 1000))   # 2 years + 200-day warm-up
 
     # training (same defaults as the notebook)
     train_window_days: int = field(default_factory=lambda: _int("TRAIN_WINDOW_DAYS", 730))
@@ -63,6 +63,9 @@ class Settings:
     edge_grid: tuple = (0.0, 0.01, 0.015, 0.02, 0.025, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10)
     min_coverage: float = 0.10
     min_train: int = field(default_factory=lambda: _int("MIN_TRAIN_SAMPLES", 3000))
+    compare_v3: bool = field(default_factory=lambda: _bool("COMPARE_V3", True))     # also test v3 features
+    gate_min_n: int = field(default_factory=lambda: _int("GATE_MIN_N", 40))
+    gate_max_acc: float = field(default_factory=lambda: _float("GATE_MAX_ACC", 0.50))
 
     # server
     scheduler_enabled: bool = field(default_factory=lambda: _bool("SCHEDULER_ENABLED", True))
@@ -82,7 +85,7 @@ class Settings:
     telegram_api: str = field(default_factory=lambda: os.getenv("TELEGRAM_API", "https://api.telegram.org"))
     telegram_daily_hour: int = field(default_factory=lambda: _int("TELEGRAM_DAILY_HOUR", 9))     # local time
     telegram_weekly_day: int = field(default_factory=lambda: _int("TELEGRAM_WEEKLY_DAY", 0))     # 0 = Monday
-    telegram_horizons: str = field(default_factory=lambda: os.getenv("TELEGRAM_HORIZONS", "1h,4h,1d,1w").lower())
+    telegram_horizons: str = field(default_factory=lambda: os.getenv("TELEGRAM_HORIZONS", "4h,1d,1w").lower())
 
     @property
     def train_window_hours(self):

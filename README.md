@@ -10,9 +10,19 @@ live track record.
   and every forecast with its outcome.
 - **Deployment:** one Docker service and one PostgreSQL database on Render (`render.yaml`)
 
-The models come from the research notebook `btc_forecast_v3.ipynb`. The 37 features, the
-walk-forward validation, the confidence threshold and the overlap-corrected accuracy ranges are
-the same code. The server runs the classical models (logistic regression, gradient boosting and
+The models come from the research notebook `btc_forecast_v4.ipynb`. The 56 features, the
+walk-forward validation, the confidence threshold, the market regimes and the overlap-corrected
+accuracy ranges are the same code.
+
+**Version 4: regimes and timeframes.**
+- Every hour is labelled **trend up / trend down / range / mixed** (7-day efficiency ratio,
+  thresholds from training data).
+- The models see the market **top-down**: RSI and trend on 4-hour, daily and weekly candles,
+  the 50- and 200-day averages, ADX, and an agreement score.
+- Each horizon is tested with the v4 features **and** the older v3 features on the same hours. The
+  server keeps whichever has the lower test log loss, so new features are only used when they help.
+- A **regime gate** finds regimes where a model's confident calls were not better than a coin flip
+  on validation data. In those regimes the app and the bot show **"no signal"**. The server runs the classical models (logistic regression, gradient boosting and
 their ensemble), so it fits on a small machine without PyTorch.
 
 > Probabilities are estimates from statistical models trained on past data, for research and
@@ -84,12 +94,14 @@ Set `TELEGRAM_BOT_TOKEN` (from @BotFather) in the service's Environment tab. The
 
 | Forecast | When (Moscow time) | The message also shows |
 |---|---|---|
-| 1 hour | every hour | whether the forecast from 1 hour ago was right |
 | 4 hours | 00, 04, 08, 12, 16, 20 h | the result of the forecast from 4 hours ago |
 | 1 day | daily at 09:00 (`TELEGRAM_DAILY_HOUR`) | yesterday's 1-day forecast result |
 | 1 week | Mondays at 09:00 (`TELEGRAM_WEEKLY_DAY`, 0 = Monday) | last week's result |
 
-Forecasts due in the same hour arrive in one message. Who receives them:
+Forecasts due in the same hour arrive in one message, together with the market regime and the
+trend on each timeframe. ⛔ marks a forecast the model is not reliable on in the current regime.
+1-hour messages are off by default (too noisy); `TELEGRAM_HORIZONS=1h,4h,1d,1w` turns them on.
+Who receives them:
 - **Yourself:** open the bot in Telegram and send `/start`.
 - **A group:** add the bot to the group. It says hello and posts there from then on.
 - **A topic of a group with topics:** add the bot, open the topic and send `/start@YourBotName`
@@ -97,7 +109,7 @@ Forecasts due in the same hour arrive in one message. Who receives them:
 
 Commands: `/now` (the four current forecasts), `/stats` (live accuracy), `/status` (server health:
 models, last hourly run, last message, errors), `/stop`, `/start`, `/help`.
-`TELEGRAM_HORIZONS=4h,1d,1w` turns off the hourly messages; `TELEGRAM_CHAT_ID` adds fixed chat IDs.
+`TELEGRAM_CHAT_ID` adds fixed chat IDs.
 `/api/health` shows the bot's status and the number of chats.
 
 On Render's free plan the service sleeps after 15 minutes without visitors, and then no hourly
@@ -167,7 +179,9 @@ Use the same scikit-learn version as the server (1.6.1) so the saved models load
 | Variable | Default | Meaning |
 |---|---|---|
 | `DATABASE_URL` | SQLite file | PostgreSQL connection string (`postgres://…` from Render works) |
-| `HISTORY_DAYS` | 800 | Days of market history kept in the database |
+| `HISTORY_DAYS` | 1000 | Days of market history kept in the database (2 years + 200-day warm-up) |
+| `COMPARE_V3` | true | Also test the v3 feature set and keep the better one |
+| `GATE_MIN_N` / `GATE_MAX_ACC` | 40 / 0.50 | Regime gate: confident validation calls needed, and the accuracy at or below which a regime gets "no signal" |
 | `TRAIN_WINDOW_DAYS` | 730 | Training uses the most recent 2 years |
 | `HALF_LIFE_DAYS` | 365 | Recency weighting of training samples |
 | `EVAL_FOLDS` / `TEST_HOURS` | 3 / 720 | Walk-forward test: 3 months of test data |
@@ -179,7 +193,7 @@ Use the same scikit-learn version as the server (1.6.1) so the saved models load
 | `ADMIN_TOKEN` | – | Enables `POST /api/admin/retrain` |
 | `CORS_ORIGINS` | `*` | Only needed if the web app is hosted elsewhere |
 | `TELEGRAM_BOT_TOKEN` | – | Enables the Telegram bot |
-| `TELEGRAM_HORIZONS` | `1h,4h,1d,1w` | Which forecasts the bot posts |
+| `TELEGRAM_HORIZONS` | `4h,1d,1w` | Which forecasts the bot posts |
 | `TELEGRAM_DAILY_HOUR` / `TELEGRAM_WEEKLY_DAY` | 9 / 0 | Time of the daily and weekly messages |
 | `DISPLAY_TZ` | `Europe/Moscow` | Time zone used in Telegram messages |
 

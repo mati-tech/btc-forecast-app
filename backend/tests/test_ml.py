@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 
 from app.ml.features import build_dataset, compute_features
-from app.ml.modeling import (Predictor, SklearnBaseline, TrainedModel, accuracy_stats, load_colab_model,
-                             make_baselines, train_horizon)
+from app.ml.modeling import (REGIMES, Predictor, SklearnBaseline, TrainedModel, accuracy_stats, load_colab_model,
+                             make_baselines, regime_gate, regime_labels, regime_thresholds, train_horizon)
 
 
 def test_frame_has_all_sources(frame_and_sources):
@@ -32,9 +32,12 @@ def test_features_are_causal(frame_and_sources):
 def test_feature_list_matches_notebook(frame_and_sources):
     frame, sources = frame_and_sources
     ds = build_dataset(frame, sources, 1, 48)
-    assert len(ds.feature_columns) == 37          # same 37 features as btc_forecast_v3.ipynb
-    assert ds.feature_columns[0] == "log_ret"
-    assert len(ds.positions) > 5000
+    ds3 = build_dataset(frame, sources, 1, 48, "v3")
+    assert len(ds.feature_columns) == 56          # same 56 features as btc_forecast_v4.ipynb
+    assert len(ds3.feature_columns) == 37         # v3 set for comparison
+    assert ds.feature_columns[0] == "log_ret" and ds3.feature_columns[0] == "log_ret"
+    assert np.array_equal(ds.positions, ds3.positions)   # both sets are tested on the same hours
+    assert len(ds.positions) > 3500
 
 
 def test_overlap_corrected_stats():
@@ -54,6 +57,15 @@ def test_train_and_predict(frame_and_sources, horizon):
     assert set(rep["models"]) == {"prior", "momentum", "logreg", "gboost", "ensemble"}
     assert rep["n_test"] == 2 * 720
     assert 0 <= tm.cfg["min_edge"] <= 0.10
+    # v4: regimes, gate and the v3 comparison
+    assert tm.cfg["feature_set"] in ("v3", "v4") and tm.cfg["version"] == 4
+    assert len(tm.cfg["regime_thresholds"]) == 2 and set(tm.cfg["blocked_regimes"]) <= set(REGIMES)
+    best = rep["models"][rep["best_model"]]
+    assert set(best["by_regime"]) == set(REGIMES)
+    assert abs(sum(rep["regime_share"].values()) - 1) < 1e-9
+    assert 0 <= best["gated"]["coverage"] <= best["confident"]["coverage"]
+    assert set(rep["feature_comparison"]) == {"momentum", "logreg", "gboost", "ensemble"}
+    assert "_oos" not in rep
     if horizon == 1:  # the synthetic market has a real 1-hour signal
         assert rep["models"]["logreg"]["accuracy"] > 0.52
 
@@ -106,3 +118,27 @@ def test_colab_torch_model_rejected(tmp_path):
         {"name": "hybrid", "horizon": 1, "members": [{"kind": "torch", "name": "hybrid", "seeds": []}]}))
     with pytest.raises(ValueError, match="PyTorch"):
         load_colab_model(hdir)
+
+
+def test_regime_labels_and_gate():
+    er = np.array([0.01, 0.05, 0.2, 0.3, 0.1])
+    r168 = np.array([0.1, -0.1, 0.05, -0.05, 0.0])
+    th = regime_thresholds(np.linspace(0, 0.3, 31))          # terciles 0.1 and 0.2
+    assert list(regime_labels(er, r168, th)) == ["range", "range", "trend up", "trend down", "range"]
+    # confident calls in "range" right only 40% of the time -> blocked; "trend up" 70% -> kept
+    n = 50
+    reg = np.array(["range"] * n + ["trend up"] * n, dtype=object)
+    y = np.ones(2 * n)
+    p = np.concatenate([np.where(np.arange(n) < 20, 0.7, 0.3), np.where(np.arange(n) < 35, 0.7, 0.3)])
+    assert regime_gate(y, p, np.ones(2 * n, bool), reg) == ["range"]
+
+
+def test_regime_of_latest_hour(frame_and_sources):
+    frame, sources = frame_and_sources
+    tm = train_horizon(frame, sources, 4)
+    feats = compute_features(frame).iloc[-1].to_dict()
+    label, gated = Predictor(tm).regime(feats)
+    assert label in REGIMES and gated == (label in tm.cfg["blocked_regimes"])
+    old = TrainedModel(horizon=4, name="x", members=tm.members, cfg={k: v for k, v in tm.cfg.items()
+                                                                      if k not in ("regime_thresholds",)})
+    assert Predictor(old).regime(feats) == (None, False)    # models from before v4 have no regimes

@@ -4,7 +4,7 @@ import 'package:btc_forecast/models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-Map<String, dynamic> _forecastJson(String code, int hours, String label, double pUp) => {
+Map<String, dynamic> _forecastJson(String code, int hours, String label, double pUp, {bool noSignal = false}) => {
       'horizon': code,
       'hours': hours,
       'label': label,
@@ -19,6 +19,10 @@ Map<String, dynamic> _forecastJson(String code, int hours, String label, double 
       'model': 'ensemble',
       'model_source': 'server',
       'trained_until': '2026-11-27T00:00:00+00:00',
+      'regime': 'range',
+      'no_signal': noSignal,
+      'blocked_regimes': noSignal ? ['range'] : <String>[],
+      'feature_set': 'v4',
       'test': {
         'accuracy': 0.541,
         'ci95': 0.011,
@@ -30,6 +34,15 @@ Map<String, dynamic> _forecastJson(String code, int hours, String label, double 
         'independent_periods': 8640 / hours,
         'prior_accuracy': 0.51,
         'beats_prior': true,
+        'gated_accuracy': 0.6,
+        'gated_ci95': 0.04,
+        'gated_coverage': 0.12,
+        'by_regime': {
+          'trend up': {'share': 0.3, 'accuracy': 0.56, 'confident_accuracy': 0.61, 'confident_n': 120},
+          'trend down': {'share': 0.2, 'accuracy': 0.55, 'confident_accuracy': 0.6, 'confident_n': 80},
+          'range': {'share': 0.3, 'accuracy': 0.5, 'confident_accuracy': 0.47, 'confident_n': 90},
+          'mixed': {'share': 0.2, 'accuracy': 0.52, 'confident_accuracy': null, 'confident_n': 0},
+        },
       },
     };
 
@@ -54,11 +67,20 @@ class FakeApi implements ApiClient {
       'generated_at': '2026-11-28T09:03:00+00:00',
       'forecasts': [
         _forecastJson('1h', 1, '1 hour', 0.53),
-        _forecastJson('4h', 4, '4 hours', 0.47),
+        _forecastJson('4h', 4, '4 hours', 0.47, noSignal: true),
         _forecastJson('1d', 24, '1 day', 0.56),
         {'horizon': '1w', 'hours': 168, 'label': '1 week', 'target_time': '2026-12-05T09:00:00+00:00',
          'status': 'not_trained'},
       ],
+      'regime': {'label': 'range', 'efficiency': 0.04, 'adx': 18.0},
+      'timeframes': [
+        {'timeframe': '1 hour', 'trend': 'up', 'change': 0.001, 'rsi': 55.0},
+        {'timeframe': '4 hours', 'trend': 'down', 'change': -0.004, 'rsi': 45.0},
+        {'timeframe': '1 day', 'trend': 'up', 'change': 0.012, 'rsi': 72.0},
+        {'timeframe': '1 week', 'trend': 'down', 'change': -0.03, 'rsi': 28.0},
+      ],
+      'agreement': {'score': -0.33, 'up': 2, 'total': 6},
+      'levels': {'dist_ma_50d': 0.021, 'dist_ma_200d': -0.05, 'range_pos_30d': 0.4},
       'indicators': [
         {'name': 'RSI (14h)', 'value': '57', 'reading': 'neutral'},
         {'name': 'Funding rate', 'value': '+0.99 bp / 8h', 'reading': 'normal'},
@@ -115,12 +137,20 @@ void main() {
     expect(find.text('UP 53.0%'), findsOneWidget);
     expect(find.text('56.0%'), findsOneWidget);     // 1 day UP 56%
     expect(find.text('RSI (14h)'), findsOneWidget);
+    expect(find.text('Market: range'), findsOneWidget);
+    expect(find.text('Timeframes, top-down'), findsOneWidget);
+    expect(find.text('2 of 6 signals point up'), findsOneWidget);
+    expect(find.text('RSI 72 high'), findsOneWidget);
+    expect(find.text('No signal: range'), findsOneWidget);        // 4 hours: model unreliable in a range
     expect(find.text('Live track record'), findsOneWidget);
 
     await tester.tap(find.text('1D'));
     await tester.pumpAndSettle();
     expect(find.text('How reliable is the 1 day forecast?'), findsOneWidget);
     expect(find.text('Yes (p < 0.05)'), findsOneWidget);
+    expect(find.text('Accuracy by market regime'), findsOneWidget);
+    expect(find.textContaining('← now'), findsOneWidget);
+    expect(find.text('v4: with regimes and timeframes'), findsOneWidget);
     expect(find.byIcon(Icons.check_circle), findsOneWidget);
     expect(api.historyCalls, ['1d']);
 

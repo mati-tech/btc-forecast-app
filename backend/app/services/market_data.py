@@ -36,34 +36,52 @@ def sync_market_data(min_interval_s=60, force=False, blocking=True):
         _sync_lock.release()
 
 
+def _store(name, df):
+    if name == "funding":
+        rows = [{"funding_time": int(t), "funding_rate": float(r)} for t, r in zip(df["funding_time"], df["funding_rate"])]
+        with SessionLocal() as db:
+            insert_ignore(db, Funding, rows, ["funding_time"])
+            db.commit()
+    else:
+        recs = df[["open_time"] + CANDLE_COLS].to_dict("records")
+        rows = [{"source": name, "open_time": int(r["open_time"]), **{c: float(r[c]) for c in CANDLE_COLS}}
+                for r in recs]
+        with SessionLocal() as db:
+            insert_ignore(db, Candle, rows, ["source", "open_time"])
+            db.commit()
+    return len(rows)
+
+
+_backfilled = set()   # sources whose older history was already requested in this process
+
+
 def _sync(min_interval_s, force):
     if not force and time.time() - _last_sync["at"] < min_interval_s:
         return {}
     added, errors, s = {}, {}, requests.Session()
+    start_ms = _history_start_ms()
     for name, spec in binance.source_specs().items():
         try:
             with SessionLocal() as db:
                 if name == "funding":
+                    first = db.execute(select(func.min(Funding.funding_time))).scalar()
                     last = db.execute(select(func.max(Funding.funding_time))).scalar()
                 else:
+                    first = db.execute(select(func.min(Candle.open_time)).where(Candle.source == name)).scalar()
                     last = max_open_time(db, name)
-            start = _history_start_ms() if last is None else int(last) + 1
-            df = binance.fetch_source(spec, start, s)
-            rows = []
-            if name == "funding":
-                rows = [{"funding_time": int(t), "funding_rate": float(r)}
-                        for t, r in zip(df["funding_time"], df["funding_rate"])]
-                with SessionLocal() as db:
-                    insert_ignore(db, Funding, rows, ["funding_time"])
-                    db.commit()
-            else:
-                recs = df[["open_time"] + CANDLE_COLS].to_dict("records")
-                rows = [{"source": name, "open_time": int(r["open_time"]),
-                         **{c: float(r[c]) for c in CANDLE_COLS}} for r in recs]
-                with SessionLocal() as db:
-                    insert_ignore(db, Candle, rows, ["source", "open_time"])
-                    db.commit()
-            added[name] = len(rows)
+            n = 0
+            # older history missing (e.g. HISTORY_DAYS was raised): fetch it once
+            if first is not None and int(first) > start_ms + 2 * 24 * HOUR_MS and name not in _backfilled:
+                _backfilled.add(name)
+                if spec["kind"] == "funding":
+                    old = binance.fetch_funding(start_ms, s)
+                else:
+                    old = binance.fetch_klines(spec["base"], spec["path"], spec["symbol"], spec["interval"],
+                                               start_ms, spec["limit"], s, end_ms=int(first))
+                n += _store(name, old)
+            df = binance.fetch_source(spec, start_ms if last is None else int(last) + 1, s)
+            n += _store(name, df)
+            added[name] = n
         except Exception as e:
             errors[name] = str(e)
             log.warning("sync %s failed: %s", name, e)

@@ -155,6 +155,10 @@ class _DashboardPageState extends State<DashboardPage> {
                 const SizedBox(height: 16),
                 if (_selected == 'all') _grid(data, inner) else _detail(data),
                 const SizedBox(height: 16),
+                if (data.timeframes.isNotEmpty) ...[
+                  TimeframesSection(data: data),
+                  const SizedBox(height: 16),
+                ],
                 SectionCard(
                   title: 'BTC/USDT, last 7 days',
                   subtitle: 'Hourly closes (your local time)',
@@ -252,6 +256,10 @@ class _Header extends StatelessWidget {
                       style: theme.textTheme.bodyMedium?.copyWith(color: directionColor(change >= 0))),
               ],
             ),
+            if (data.regime != null) ...[
+              const SizedBox(height: 10),
+              _RegimeBadge(regime: data.regime!),
+            ],
             const SizedBox(height: 6),
             Text(
               'Forecasts from the ${dateTime(data.baseCloseTime)} close at ${price(data.baseClose)}. '
@@ -328,6 +336,47 @@ class _ErrorView extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+
+class _RegimeBadge extends StatelessWidget {
+  final MarketRegime regime;
+
+  const _RegimeBadge({required this.regime});
+
+  static const _explain = {
+    'trend up': 'price is moving steadily up',
+    'trend down': 'price is moving steadily down',
+    'range': 'price moves a lot but goes nowhere',
+    'mixed': 'no clear trend or range',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final color = regimeColor(regime.label);
+    final details = <String>[
+      if (_explain[regime.label] != null) _explain[regime.label]!,
+      if (regime.efficiency != null) '7-day efficiency ${regime.efficiency!.toStringAsFixed(2)}',
+      if (regime.adx != null) 'trend strength ${regime.adx!.round()}',
+    ];
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 10,
+      runSpacing: 6,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: color.withValues(alpha: 0.7)),
+          ),
+          child: Text('Market: ${regime.label}', style: TextStyle(color: color, fontWeight: FontWeight.w600)),
+        ),
+        Text(details.join(' · '), style: Theme.of(context).textTheme.bodySmall?.copyWith(color: mutedColor)),
+      ],
     );
   }
 }

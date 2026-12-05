@@ -16,6 +16,10 @@ class TestStats {
   final double? independentPeriods;
   final double? priorAccuracy;
   final bool beatsPrior;
+  final double? gatedAccuracy;
+  final double? gatedCi95;
+  final double? gatedCoverage;
+  final Map<String, RegimeStats> byRegime;
 
   const TestStats({
     this.accuracy,
@@ -28,6 +32,10 @@ class TestStats {
     this.independentPeriods,
     this.priorAccuracy,
     this.beatsPrior = false,
+    this.gatedAccuracy,
+    this.gatedCi95,
+    this.gatedCoverage,
+    this.byRegime = const {},
   });
 
   factory TestStats.fromJson(Map<String, dynamic> j) => TestStats(
@@ -41,6 +49,30 @@ class TestStats {
         independentPeriods: _d(j['independent_periods']),
         priorAccuracy: _d(j['prior_accuracy']),
         beatsPrior: j['beats_prior'] == true,
+        gatedAccuracy: _d(j['gated_accuracy']),
+        gatedCi95: _d(j['gated_ci95']),
+        gatedCoverage: _d(j['gated_coverage']),
+        byRegime: {
+          for (final e in ((j['by_regime'] as Map?) ?? {}).entries)
+            e.key as String: RegimeStats.fromJson(e.value as Map<String, dynamic>),
+        },
+      );
+}
+
+/// Test accuracy of a model in one market regime.
+class RegimeStats {
+  final double? share;
+  final double? accuracy;
+  final double? confidentAccuracy;
+  final int confidentN;
+
+  const RegimeStats({this.share, this.accuracy, this.confidentAccuracy, this.confidentN = 0});
+
+  factory RegimeStats.fromJson(Map<String, dynamic> j) => RegimeStats(
+        share: _d(j['share']),
+        accuracy: _d(j['accuracy']),
+        confidentAccuracy: _d(j['confident_accuracy']),
+        confidentN: _i(j['confident_n']) ?? 0,
       );
 }
 
@@ -60,6 +92,10 @@ class ForecastItem {
   final DateTime? trainedUntil;
   final TestStats? test;
   final String? error;
+  final String? regime;
+  final bool noSignal;
+  final List<String> blockedRegimes;
+  final String? featureSet;
 
   const ForecastItem({
     required this.horizon,
@@ -77,6 +113,10 @@ class ForecastItem {
     this.trainedUntil,
     this.test,
     this.error,
+    this.regime,
+    this.noSignal = false,
+    this.blockedRegimes = const [],
+    this.featureSet,
   });
 
   bool get isOk => status == 'ok' && pUp != null;
@@ -102,6 +142,39 @@ class ForecastItem {
         trainedUntil: _t(j['trained_until']),
         test: j['test'] == null ? null : TestStats.fromJson(j['test'] as Map<String, dynamic>),
         error: j['error'] as String?,
+        regime: j['regime'] as String?,
+        noSignal: j['no_signal'] == true,
+        blockedRegimes: (j['blocked_regimes'] as List? ?? []).map((e) => e.toString()).toList(),
+        featureSet: j['feature_set'] as String?,
+      );
+}
+
+/// Current market regime: trend up, trend down, range or mixed.
+class MarketRegime {
+  final String label;
+  final double? efficiency;
+  final double? adx;
+
+  const MarketRegime(this.label, {this.efficiency, this.adx});
+
+  factory MarketRegime.fromJson(Map<String, dynamic> j) =>
+      MarketRegime(j['label'] as String, efficiency: _d(j['efficiency']), adx: _d(j['adx']));
+}
+
+/// One row of the top-down view: the trend on 1h, 4h, 1d or 1w candles.
+class TimeframeRow {
+  final String timeframe;
+  final bool up;
+  final double change;
+  final double rsi;
+
+  const TimeframeRow(this.timeframe, this.up, this.change, this.rsi);
+
+  factory TimeframeRow.fromJson(Map<String, dynamic> j) => TimeframeRow(
+        j['timeframe'] as String,
+        j['trend'] == 'up',
+        _d(j['change']) ?? 0,
+        _d(j['rsi']) ?? 50,
       );
 }
 
@@ -126,6 +199,13 @@ class ForecastResponse {
   final DateTime generatedAt;
   final List<ForecastItem> forecasts;
   final List<Indicator> indicators;
+  final MarketRegime? regime;
+  final List<TimeframeRow> timeframes;
+  final int? agreementUp;
+  final int agreementTotal;
+  final double? distMa50d;
+  final double? distMa200d;
+  final double? rangePos30d;
 
   const ForecastResponse({
     required this.symbol,
@@ -137,6 +217,13 @@ class ForecastResponse {
     required this.generatedAt,
     required this.forecasts,
     required this.indicators,
+    this.regime,
+    this.timeframes = const [],
+    this.agreementUp,
+    this.agreementTotal = 6,
+    this.distMa50d,
+    this.distMa200d,
+    this.rangePos30d,
   });
 
   factory ForecastResponse.fromJson(Map<String, dynamic> j) => ForecastResponse(
@@ -153,6 +240,15 @@ class ForecastResponse {
         indicators: (j['indicators'] as List? ?? [])
             .map((e) => Indicator.fromJson(e as Map<String, dynamic>))
             .toList(),
+        regime: j['regime'] == null ? null : MarketRegime.fromJson(j['regime'] as Map<String, dynamic>),
+        timeframes: (j['timeframes'] as List? ?? [])
+            .map((e) => TimeframeRow.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        agreementUp: _i((j['agreement'] as Map?)?['up']),
+        agreementTotal: _i((j['agreement'] as Map?)?['total']) ?? 6,
+        distMa50d: _d((j['levels'] as Map?)?['dist_ma_50d']),
+        distMa200d: _d((j['levels'] as Map?)?['dist_ma_200d']),
+        rangePos30d: _d((j['levels'] as Map?)?['range_pos_30d']),
       );
 
   ForecastItem? byHorizon(String code) {

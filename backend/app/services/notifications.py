@@ -1,7 +1,7 @@
 """Telegram notifications.
 
-Schedule (Moscow time by default, see DISPLAY_TZ):
-  1 hour   every hour
+Schedule (Moscow time by default, see DISPLAY_TZ; TELEGRAM_HORIZONS picks which, default 4h,1d,1w):
+  1 hour   every hour (off by default: too noisy)
   4 hours  at 00, 04, 08, 12, 16, 20 h
   1 day    every day at TELEGRAM_DAILY_HOUR (09:00)
   1 week   every TELEGRAM_WEEKLY_DAY (Monday) at TELEGRAM_DAILY_HOUR
@@ -26,7 +26,9 @@ from sqlalchemy import func, select
 from ..config import HORIZON_CODES, HORIZON_NAMES, settings
 from ..db import AppState, Forecast, SessionLocal, TelegramChat
 from ..ml.features import HOUR_MS
-from . import forecasting
+from ..ml.features import compute_features
+from ..ml.modeling import Predictor
+from . import forecasting, market_data, training
 
 log = logging.getLogger(__name__)
 _session = requests.Session()          # sending messages
@@ -202,18 +204,60 @@ def due_horizons(base_open_time):
         due.append(24)
         if close.weekday() == settings.telegram_weekly_day:
             due.append(168)
-    wanted = {h for h, code in HORIZON_CODES.items() if code in settings.telegram_horizons}
+    wanted = set(wanted_horizons())
     return [h for h in due if h in wanted]
 
 
-def _forecast_line(f):
+def wanted_horizons():
+    """Horizons the bot posts (TELEGRAM_HORIZONS, default 4h,1d,1w)."""
+    return [h for h, code in HORIZON_CODES.items() if code in settings.telegram_horizons.replace(" ", "").split(",")]
+
+
+def _forecast_line(f, ctx=None):
     up = f.p_up >= 0.5
     p = f.p_up if up else 1 - f.p_up
     target = f.base_open_time + HOUR_MS + f.horizon * HOUR_MS
     when = _hm(target) if f.horizon < 24 else _dhm(target)
     arrow = "🟢 UP" if up else "🔴 DOWN"
+    info = (ctx or {}).get("horizons", {}).get(f.horizon, {})
+    if info.get("no_signal"):
+        return f"⛔ <b>No signal</b>: the model was unreliable in a {info.get('regime')} market (leans {arrow[2:]} {p:.1%}, until {when})"
     conf = " ✅ confident" if f.confident else ""
     return f"{arrow} <b>{p:.1%}</b> until {when}{conf}"
+
+
+def market_context():
+    """Regime, timeframe agreement and per-horizon 'no signal' for the latest candle (for messages)."""
+    try:
+        models = training.load_active_models()
+        if not models:
+            return {}
+        hours = max(Predictor(tm).history_needed for _, tm in models.values()) + 5
+        names = list(dict.fromkeys(s for _, tm in models.values() for s in tm.cfg["sources"]))
+        frame, _ = market_data.load_frame(hours=hours, names=names)
+        f = compute_features(frame).iloc[-1].to_dict()
+        ctx = {"regime": forecasting.market_regime(f, models), **forecasting.timeframe_view(f), "horizons": {}}
+        for h, (_, tm) in models.items():
+            regime, gated = Predictor(tm).regime(f)
+            ctx["horizons"][h] = {"regime": regime, "no_signal": gated}
+        return ctx
+    except Exception:
+        log.exception("market context failed")
+        return {}
+
+
+def _context_lines(ctx):
+    lines = []
+    reg = ctx.get("regime")
+    if reg:
+        extra = f" (trend strength ADX {reg['adx']:.0f})" if reg.get("adx") is not None else ""
+        lines.append(f"📊 Market: <b>{reg['label']}</b>{extra}")
+    agree, tfs = ctx.get("agreement"), ctx.get("timeframes") or []
+    if agree and tfs:
+        arrows = " · ".join(f"{r['timeframe'].replace(' hours', 'h').replace(' hour', 'h').replace(' day', 'd').replace(' week', 'w')} "
+                            f"{'▲' if r['trend'] == 'up' else '▼'}" for r in tfs)
+        lines.append(f"🧭 Timeframes: {arrows} ({agree['up']} of {agree['total']} signals up)")
+    return lines
 
 
 def _result_line(f):
@@ -237,7 +281,7 @@ def _accuracy_30d(db, horizon):
     return sum(bool(r) for r in rows) / len(rows), len(rows)
 
 
-def build_message(base_open_time, horizons, title=None):
+def build_message(base_open_time, horizons, title=None, ctx=None):
     """Message for the candle that opened at base_open_time, for the given horizons."""
     forecasting.score_outcomes()
     with SessionLocal() as db:
@@ -247,11 +291,12 @@ def build_message(base_open_time, horizons, title=None):
             return None
         close = next(iter(now_rows.values())).base_close
         lines = [title or f"🕐 <b>BTC {_hm(base_open_time + HOUR_MS)} close: {_price(close)}</b>"]
+        lines += _context_lines(ctx or {})
         for h in horizons:
             f = now_rows.get(h)
             if f is None:
                 continue
-            lines += ["", f"<b>{HORIZON_NAMES[h]}</b>", _forecast_line(f)]
+            lines += ["", f"<b>{HORIZON_NAMES[h]}</b>", _forecast_line(f, ctx)]
             prev = db.execute(select(Forecast).where(Forecast.horizon == h,
                                                      Forecast.base_open_time == base_open_time - h * HOUR_MS)).scalar()
             res = _result_line(prev) if prev is not None else None
@@ -281,7 +326,7 @@ def notify_new_forecasts():
         horizons = due_horizons(base)
         if not horizons:
             return 0
-        text = build_message(base, horizons)
+        text = build_message(base, horizons, ctx=market_context())
         if not text:
             return 0
         sent = sum(send(chat, text, thread) for chat, thread in recipients())
@@ -291,14 +336,18 @@ def notify_new_forecasts():
 
 # --------------------------------------------------------------------------- commands
 
-HELP = ("I send Bitcoin forecasts from the BTC Forecast app:\n"
-        "• 1 hour: every hour\n• 4 hours: every 4 hours (00, 04, 08, 12, 16, 20)\n"
-        "• 1 day: daily at {d:02d}:00\n• 1 week: Mondays at {d:02d}:00\n"
-        "Each message also shows whether the previous forecast was right.\n\n"
-        "/now: the four current forecasts\n/stats: how often each forecast was right\n"
-        "/stop: stop the messages in this chat\n/start: start them again\n/status: server status\n\n"
-        "In a group with topics, send /start in the topic where the forecasts should go.\n\n"
-        "<i>Model estimates for research, not financial advice.</i>")
+def help_text():
+    when = {1: "• 1 hour: every hour", 4: "• 4 hours: every 4 hours (00, 04, 08, 12, 16, 20)",
+            24: f"• 1 day: daily at {settings.telegram_daily_hour:02d}:00",
+            168: f"• 1 week: Mondays at {settings.telegram_daily_hour:02d}:00"}
+    return ("I send Bitcoin forecasts from the BTC Forecast app:\n"
+            + "\n".join(when[h] for h in wanted_horizons()) + "\n"
+            "Each message shows the market regime, the trend on each timeframe, and whether the previous "
+            "forecast was right. ⛔ means no signal: the model was unreliable in the current kind of market.\n\n"
+            "/now: the current forecasts\n/stats: how often each forecast was right\n"
+            "/stop: stop the messages in this chat\n/start: start them again\n/status: server status\n\n"
+            "In a group with topics, send /start in the topic where the forecasts should go.\n\n"
+            "<i>Model estimates for research, not financial advice.</i>")
 
 
 def _stats_text():
@@ -348,7 +397,7 @@ def _now_text():
     data = forecasting.get_forecasts()   # makes sure the newest candle is used
     with SessionLocal() as db:
         base = db.execute(select(func.max(Forecast.base_open_time))).scalar()
-    return build_message(base, list(settings.horizons),
+    return build_message(base, wanted_horizons(), ctx=market_context(),
                          title=f"📈 <b>Current forecasts from the {_hm(base + HOUR_MS)} close: "
                                f"{_price(data['base_close'])}</b>")
 
@@ -363,7 +412,7 @@ def handle_update(update):
             topics = chat.get("is_forum")
             send(chat["id"], "👋 Hello! I will post BTC forecasts here." +
                  ("\n\nThis group has topics: send /start in the topic where you want them." if topics else "") +
-                 "\n\n" + HELP.format(d=settings.telegram_daily_hour))
+                 "\n\n" + help_text())
         elif status in ("left", "kicked"):
             _set_active(chat["id"], False)
         return
@@ -377,7 +426,7 @@ def handle_update(update):
     if cmd == "/start":
         subscribe(chat, thread)
         where = " in this topic" if thread else ""
-        reply(f"✅ Subscribed{where}. " + HELP.format(d=settings.telegram_daily_hour))
+        reply(f"✅ Subscribed{where}. " + help_text())
         try:
             text = _now_text()
             if text:
@@ -400,7 +449,7 @@ def handle_update(update):
     elif cmd == "/status":
         reply(_status_text())
     elif cmd == "/help":
-        reply(HELP.format(d=settings.telegram_daily_hour))
+        reply(help_text())
 
 
 def poll_once(timeout=25):
