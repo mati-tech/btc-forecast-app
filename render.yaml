@@ -18,6 +18,8 @@ services:
         generateValue: true
       - key: RETRAIN_EVERY_DAYS
         value: "7"
+      - key: USE_FUTURES        # Binance futures API blocks Render's shared IPs; spot data works
+        value: "false"
 
 databases:
   - name: btc-forecast-db

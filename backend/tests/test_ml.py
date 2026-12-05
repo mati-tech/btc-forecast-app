@@ -142,3 +142,15 @@ def test_regime_of_latest_hour(frame_and_sources):
     old = TrainedModel(horizon=4, name="x", members=tm.members, cfg={k: v for k, v in tm.cfg.items()
                                                                       if k not in ("regime_thresholds",)})
     assert Predictor(old).regime(feats) == (None, False)    # models from before v4 have no regimes
+
+
+def test_server_without_futures(frame_and_sources):
+    """Render's default: no futures data. Models train and forecast from spot data only."""
+    frame, sources = frame_and_sources
+    spot = frame.drop(columns=["fut_close", "fut_volume", "fut_taker_buy_base", "funding_rate"])
+    spot_sources = [s for s in sources if s not in ("fut_1h", "funding")]
+    tm = train_horizon(spot, spot_sources, 24)
+    assert not any(c.startswith(("basis", "fut_", "funding")) for c in tm.cfg["feature_columns"])
+    assert tm.cfg["sources"] == spot_sources
+    p, _ = Predictor(tm).predict(spot)
+    assert 0 < p < 1

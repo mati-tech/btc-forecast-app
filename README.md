@@ -77,7 +77,8 @@ Interactive docs: `/docs`.
 
 Notes:
 - **Keep the region in Europe or Asia.** Binance refuses requests from US servers (HTTP 451).
-  If the futures endpoints are blocked, the server skips those features and still works.
+- **Futures data is off on Render** (`USE_FUTURES=false`): Binance's futures API keeps rate-limiting
+  Render's shared IP addresses. The spot data the models use (BTC, ETH, 15-minute candles) works.
 - **Free plan limits** ([Render docs](https://render.com/docs/free)):
   - The web service sleeps after 15 minutes without visitors and takes about a minute to wake.
     While it sleeps there are no hourly forecasts, so the track record has gaps. The data itself
@@ -187,7 +188,8 @@ Use the same scikit-learn version as the server (1.6.1) so the saved models load
 | `EVAL_FOLDS` / `TEST_HOURS` | 3 / 720 | Walk-forward test: 3 months of test data |
 | `GBOOST_MAX_ITER` | 300 | Gradient-boosting trees |
 | `RETRAIN_EVERY_DAYS` | 7 | Automatic retraining interval |
-| `USE_ETH` / `USE_FUTURES` / `USE_15M` | true | Optional data sources |
+| `USE_ETH` / `USE_15M` | true | Optional data sources |
+| `USE_FUTURES` | false | Futures basis and funding features. Off by default: Binance's futures API rate-limits shared cloud IPs such as Render's, and then no forecast can be made. Turn on only on a server with its own IP |
 | `AUTO_TRAIN` | true | Train automatically when models are missing or old |
 | `SCHEDULER_ENABLED` | true | Hourly background updates |
 | `ADMIN_TOKEN` | – | Enables `POST /api/admin/retrain` |

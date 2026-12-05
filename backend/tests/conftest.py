@@ -14,7 +14,7 @@ os.environ.setdefault("DATABASE_URL", f"sqlite:///{_tmp}/test.db")
 os.environ.update({
     "SCHEDULER_ENABLED": "false", "HISTORY_DAYS": "400", "TRAIN_WINDOW_DAYS": "300",
     "EVAL_FOLDS": "2", "TEST_HOURS": "720", "GBOOST_MAX_ITER": "40", "MIN_TRAIN_SAMPLES": "1500",
-    "STATIC_DIR": f"{_tmp}/no_static",
+    "STATIC_DIR": f"{_tmp}/no_static", "USE_FUTURES": "true",   # tests cover the futures features too
 })
 
 import requests  # noqa: E402

@@ -45,7 +45,9 @@ class Settings:
 
     # data sources
     use_eth: bool = field(default_factory=lambda: _bool("USE_ETH", True))
-    use_futures: bool = field(default_factory=lambda: _bool("USE_FUTURES", True))
+    # Binance's futures API rate-limits and blocks shared cloud IPs (e.g. Render's), and a model that needs
+    # futures features cannot forecast without them, so futures data is off unless USE_FUTURES=true.
+    use_futures: bool = field(default_factory=lambda: _bool("USE_FUTURES", False))
     use_15m: bool = field(default_factory=lambda: _bool("USE_15M", True))
     spot_base: str = field(default_factory=lambda: os.getenv("SPOT_BASE", "https://data-api.binance.vision"))
     futures_base: str = field(default_factory=lambda: os.getenv("FUTURES_BASE", "https://fapi.binance.com"))
