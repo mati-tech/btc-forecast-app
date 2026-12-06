@@ -154,3 +154,20 @@ def test_server_without_futures(frame_and_sources):
     assert tm.cfg["sources"] == spot_sources
     p, _ = Predictor(tm).predict(spot)
     assert 0 < p < 1
+
+
+def test_rate_limit_pauses_all_requests(fake_binance, monkeypatch):
+    """After HTTP 429/418 the server sends nothing to Binance until the requested wait is over."""
+    from app.ml import binance
+    monkeypatch.setattr(binance, "_cooldown", {})
+    fake_binance.rate_limit = 429
+    with pytest.raises(binance.BinanceError, match="Rate limited"):
+        binance.fetch_klines(binance.settings.spot_base, "/api/v3/klines", "BTCUSDT", "1h", 0)
+    calls = fake_binance.calls
+    assert calls == 1                                         # no retry while limited
+    assert 115 < binance.cooldown_left(binance.settings.spot_base) <= 120   # max(Retry-After 90, 120)
+    fake_binance.rate_limit = None
+    with pytest.raises(binance.BinanceError, match="pausing"):
+        binance.fetch_klines(binance.settings.spot_base, "/api/v3/klines", "BTCUSDT", "1h", 0)
+    assert fake_binance.calls == calls                        # nothing sent during the pause
+    assert binance.fetch_price() is None                      # live price also waits

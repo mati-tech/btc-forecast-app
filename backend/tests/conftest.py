@@ -64,8 +64,8 @@ def make_market(days=420, seed=1):
 
 
 class _Resp:
-    def __init__(self, payload, code=200):
-        self.payload, self.status_code = payload, code
+    def __init__(self, payload, code=200, headers=None):
+        self.payload, self.status_code, self.headers = payload, code, headers or {}
 
     def json(self):
         return self.payload
@@ -79,9 +79,13 @@ class FakeBinance:
     def __init__(self, market, block_futures=False):
         self.m, self.block_futures, self.calls = market, block_futures, 0
 
+    rate_limit = None   # set to an HTTP code (429/418) to simulate Binance limiting this server
+
     def get(self, url, params=None, timeout=None):
         self.calls += 1
         params = params or {}
+        if self.rate_limit:
+            return _Resp({"code": -1003, "msg": "Too many requests"}, self.rate_limit, {"Retry-After": "90"})
         if "fapi" in url and self.block_futures:
             return _Resp({"msg": "restricted location"}, 451)
         if url.endswith("/ticker/price"):

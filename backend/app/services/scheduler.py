@@ -9,6 +9,7 @@ import threading
 import time
 
 from ..config import settings
+from ..ml import binance
 from ..ml.features import HOUR_MS
 from . import forecasting, market_data, notifications, training
 
@@ -64,7 +65,7 @@ def _loop():
                 latest = market_data.latest_candle_open_time()
                 if latest is not None and latest < forecasting.last_closed_open_time() and retries < 20:
                     retries += 1           # Binance has not published the new candle yet: try again in a minute
-                    _stop.wait(60)
+                    _stop.wait(max(60.0, binance.cooldown_left(settings.spot_base) + 5))   # or after a rate-limit pause
                     continue
                 last_hour, retries = hour, 0
             except Exception as e:

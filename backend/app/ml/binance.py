@@ -5,6 +5,7 @@ Note: Binance blocks requests from US IP addresses. Deploy the server in Europe 
 """
 import logging
 import time
+from urllib.parse import urlparse
 
 import pandas as pd
 import requests
@@ -30,13 +31,35 @@ class BinanceError(RuntimeError):
     pass
 
 
+_cooldown = {}   # host -> time until which we send nothing (after HTTP 418/429)
+
+
+def cooldown_left(url_or_host):
+    host = urlparse(url_or_host).netloc or url_or_host
+    return max(0.0, _cooldown.get(host, 0.0) - time.time())
+
+
 def _get_json(session, url, params, retries=4):
+    """GET with retries for network errors. On a rate limit (429) or ban (418) stop at once and send
+    nothing to that host until the wait Binance asks for is over: retrying while limited makes
+    Binance extend the ban."""
+    host = urlparse(url).netloc
+    left = cooldown_left(host)
+    if left > 0:
+        raise BinanceError(f"Rate limited on {url}: pausing requests to {host} for {left:.0f} more s")
     for attempt in range(retries):
         try:
             r = session.get(url, params=params, timeout=30)
-            if r.status_code in (418, 429):  # rate limited
-                _pause(5 * (attempt + 1))
-                continue
+            if r.status_code in (418, 429):
+                headers = getattr(r, "headers", None) or {}
+                try:
+                    wait = int(float(headers.get("Retry-After", 0)))
+                except (TypeError, ValueError):
+                    wait = 0
+                wait = max(wait, 120 if r.status_code == 429 else 600)
+                _cooldown[host] = time.time() + wait
+                log.warning("Binance rate limit (HTTP %s) on %s: pausing requests for %s s", r.status_code, host, wait)
+                raise BinanceError(f"Rate limited on {url} (HTTP {r.status_code}); pausing for {wait} s")
             if r.status_code == 451:
                 raise BinanceError(f"{url} refused this server's location (HTTP 451). "
                                    "Host the server outside the US.")
@@ -48,7 +71,7 @@ def _get_json(session, url, params, retries=4):
             if attempt == retries - 1:
                 raise BinanceError(f"{url}: {e}") from e
             _pause(2 * (attempt + 1))
-    raise BinanceError(f"Rate limited on {url}")
+    raise BinanceError(f"No answer from {url}")
 
 
 def fetch_klines(base, path, symbol, interval, start_ms, limit=1000, session=None, end_ms=None):
